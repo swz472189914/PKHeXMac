@@ -1,0 +1,8 @@
+.build/
+.dotnet/
+dist/
+Bridge/bin/
+Bridge/obj/
+.DS_Store
+*.sav
+*.dsv
