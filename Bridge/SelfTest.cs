@@ -165,6 +165,7 @@ internal static class SelfTest
         var minted = new PB8 { Species = 25, Nickname = "Pikachu", Language = 2, Version = GameVersion.BD,
             Nature = Nature.Hardy, StatAlignment = Nature.Jolly, CurrentLevel = 20, Move1 = 85 };
         sword.SetBoxSlotAtIndex(minted, 0, 0, settings);
+        sword.SetPartyData([minted], EntityImportSettings.SlotTransition);
         string swordPath = Path.Combine(directory, "diamond.sav");
         File.WriteAllBytes(swordPath, sword.Write().ToArray());
         var session = new SaveSession();
@@ -175,6 +176,7 @@ internal static class SelfTest
         session.Export(swordOutput);
         var result = SaveUtil.GetSaveFile(swordOutput)!.GetBoxSlotAtIndex(0, 0);
         Check(result.Nature == Nature.Adamant && result.StatAlignment == Nature.Jolly, "Existing mint nature preserved");
+        ExerciseVerifiedExtensions(session);
 
         // Build only the sector layout/identifiers required by the parser, not a playable game save.
         byte[] raw = new byte[SaveUtil.SIZE_G3RAW];
@@ -189,6 +191,7 @@ internal static class SelfTest
         var gen3 = new PK3 { Species = 25, Nickname = "Pikachu", Language = 2, Version = GameVersion.E,
             PID = 0x12345678, CurrentLevel = 20, Move1 = 85 };
         emerald.SetBoxSlotAtIndex(gen3, 0, 0, settings);
+        emerald.SetPartyData([gen3], EntityImportSettings.SlotTransition);
         string emeraldPath = Path.Combine(directory, "emerald.sav");
         File.WriteAllBytes(emeraldPath, emerald.Write().ToArray());
         session.Open(emeraldPath);
@@ -199,6 +202,7 @@ internal static class SelfTest
         Check(session.Detail(0, 0).Evs.Sum() == 510, "Gen3 permits 255 per stat");
         var trainer = Trainer(session, "Mac", 54321, true);
         Check(trainer.Profile.Name == "Mac" && trainer.Profile.Money == 54321 && trainer.Profile.MaxMoney == 999999, "Gen3 trainer and money limits");
+        ExerciseVerifiedExtensions(session);
         byte[] jpRaw = raw.ToArray();
         jpRaw[6] = jpRaw[7] = jpRaw[0xE006] = jpRaw[0xE007] = 0;
         var japanese = new SAV3E(jpRaw) { OT = "サトシ", Language = 1 };
@@ -209,6 +213,21 @@ internal static class SelfTest
         Reject(() => Trainer(session, "Mac", 0, true));
         Check(!session.History.HasChanges, "Unsupported Japanese glyphs rejected atomically");
         Check(Trainer(session, "マック", 12345, true).Profile.Name == "マック", "Japanese trainer glyphs round trip");
+    }
+
+    private static void ExerciseVerifiedExtensions(SaveSession session)
+    {
+        using var dex = JsonDocument.Parse("{\"box\":0,\"slot\":0,\"speciesId\":25,\"seen\":true,\"caught\":true}");
+        Check(session.UpdateDex(dex.RootElement).Dex.Entries.First(x => x.Id == 25).Caught, "Verified format dex update");
+        var pouch = session.Inventory().Pouches.FirstOrDefault(p => p.CanEdit && p.Options.Any(x => x.MaxCount > 1));
+        if (pouch != null)
+        {
+            var item = pouch.Options.First(x => x.MaxCount > 1);
+            using var inventory = JsonDocument.Parse(JsonSerializer.Serialize(new { box = 0, slot = 0, pouchId = pouch.Id, inventorySlot = 0, itemId = item.Id, count = 2 }));
+            Check(session.UpdateInventory(inventory.RootElement).Inventory.Pouches.First(p => p.Id == pouch.Id).Rows[0].Count == 2, "Verified format inventory update");
+        }
+        using var transfer = JsonDocument.Parse("{\"command\":\"swapBoxSlots\",\"box\":0,\"slot\":0,\"targetBox\":-1,\"targetSlot\":1}");
+        Check(((HistoryResult)session.Handle(transfer.RootElement)).PartyCount == 2, "Verified format party append");
     }
 
     private static void TestEntityFiles(string directory, string input, byte[] original)

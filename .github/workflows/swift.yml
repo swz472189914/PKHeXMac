@@ -27,7 +27,7 @@ jobs:
       with:
         dotnet-version: '10.0.x'
     - name: Build
-      run: bash scripts/build.sh
+      run: bash scripts/build.sh --release
     - name: Run tests
       run: bash scripts/test.sh
     - name: Verify local signature

@@ -5,6 +5,12 @@ cd "$ROOT"
 export DOTNET_CLI_TELEMETRY_OPTOUT=1
 export DOTNET_NOLOGO=1
 export DOTNET_SKIP_FIRST_TIME_EXPERIENCE=1
+RELEASE=false
+case "${1:-}" in
+    "") ;;
+    --release) RELEASE=true ;;
+    *) echo "Usage: bash scripts/build.sh [--release]" >&2; exit 1 ;;
+esac
 
 if [ ! -f Upstream/PKHeX.Core/PKHeX.Core.csproj ]; then
     echo "Missing PKHeX source. Run git submodule update --init --recursive (see README.md)." >&2
@@ -30,7 +36,9 @@ case "$ARCH" in
 esac
 
 swift build -c release
-APP="$ROOT/dist/PKHeX for Mac.app"
+mkdir -p "$ROOT/.build" "$ROOT/dist"
+STAGING="$(mktemp -d "$ROOT/.build/app-build.XXXXXX")"
+APP="$STAGING/PKHeX for Mac.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Helpers" "$APP/Contents/Resources/Sprites" "$APP/Contents/Resources/Licenses"
 "$DOTNET" publish Bridge/PKHeXMac.Bridge.csproj -c Release -r "$RID" --self-contained true \
     -o "$APP/Contents/Helpers" --nologo
@@ -41,9 +49,19 @@ cp THIRD_PARTY_NOTICES.md "$APP/Contents/Resources/Licenses/THIRD_PARTY_NOTICES.
 SDK_ROOT="$("$DOTNET" --list-sdks | tail -n 1 | sed -E 's/.*\[(.*)\/sdk\]/\1/')"
 cp "$SDK_ROOT/LICENSE.txt" "$APP/Contents/Helpers/LICENSE.txt"
 cp "$SDK_ROOT/ThirdPartyNotices.txt" "$APP/Contents/Helpers/ThirdPartyNotices.txt"
-cp "Upstream/PKHeX.Drawing.PokeSprite/Resources/img/Artwork Pokemon Sprites/"*.png "$APP/Contents/Resources/Sprites/"
+if [ "$RELEASE" = false ] && [ -d "Upstream/PKHeX.Drawing.PokeSprite/Resources/img/Artwork Pokemon Sprites" ]; then
+    cp "Upstream/PKHeX.Drawing.PokeSprite/Resources/img/Artwork Pokemon Sprites/"*.png "$APP/Contents/Resources/Sprites/"
+fi
 swift scripts/make-icon.swift "$ROOT/.build/AppIcon.iconset"
 iconutil -c icns .build/AppIcon.iconset -o "$APP/Contents/Resources/AppIcon.icns"
 # Ad-hoc signing is for local previews only, not distribution or notarization.
 codesign --force --deep --sign - "$APP"
-echo "Built: $APP"
+codesign --verify --deep --strict "$APP"
+DEST="$ROOT/dist/PKHeX for Mac.app"
+# Keep the old bundle intact for running instances rather than truncating their executable or DLLs.
+if [ -e "$DEST" ]; then mv "$DEST" "$STAGING/previous.app"; fi
+if ! mv "$APP" "$DEST"; then
+    if [ -e "$STAGING/previous.app" ]; then mv "$STAGING/previous.app" "$DEST"; fi
+    exit 1
+fi
+echo "Built: $DEST"

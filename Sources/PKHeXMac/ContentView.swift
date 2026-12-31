@@ -27,7 +27,7 @@ struct ContentView: View {
             ToolbarItem(placement: .navigation) {
                 HStack(spacing: 8) {
                     Text("PKHeX").font(.system(size: 15, weight: .bold, design: .rounded))
-                    Text("MAC PREVIEW").font(.system(size: 9, weight: .semibold))
+                    Text("MAC · 1.0").font(.system(size: 9, weight: .semibold))
                         .foregroundStyle(.secondary).padding(.horizontal, 6).padding(.vertical, 3)
                         .background(.quaternary, in: RoundedRectangle(cornerRadius: 4))
                 }
@@ -78,7 +78,7 @@ struct ContentView: View {
                 Label("原文件只读", systemImage: "lock.shield")
                 Label("另存为新文件", systemImage: "doc.badge.plus")
             }.font(.system(size: 11)).foregroundStyle(.secondary).padding(.top, 8)
-            Text("非官方预览版 · 基于 kwsch/PKHeX · GPL-3.0-or-later")
+            Text("非官方客户端 · 基于 kwsch/PKHeX · GPL-3.0-or-later")
                 .font(.system(size: 10)).foregroundStyle(.tertiary).padding(.top, 16)
         }.padding(40)
     }

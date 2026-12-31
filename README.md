@@ -1,6 +1,8 @@
-# PKHeX for Mac · SwiftUI Preview 0.11
+# PKHeX for Mac 1.0
 
 非官方 macOS 客户端：SwiftUI 原生界面 + 本机 C# 辅助进程 + PKHeX.Core。无需服务器，存档内容不会上传。
+
+正式二进制通过 [GitHub Releases](https://github.com/swz472189914/PKHeXMac/releases) 分发。本次为 Apple Silicon 版，**未经过 Apple 公证**；功能、已验证范围及安装说明见 `Packaging/RELEASE_NOTES.md`。不宣称完整对齐 Windows 版。
 
 ## 当前功能
 
@@ -38,6 +40,8 @@ bash scripts/build.sh
 bash scripts/test.sh
 open "dist/PKHeX for Mac.app"
 ```
+
+发布构建使用 `bash scripts/build.sh --release`，不包含上游插画。正式打包在已提交的干净工作目录执行 `bash scripts/package-release.sh`，会运行测试并生成 DMG、应用 ZIP、对应源码 ZIP 和 `SHA256SUMS`。源码 ZIP 内的 `Upstream` 已含构建所需核心源码，可直接运行发布构建，无需在线拉取子模块。
 
 `Upstream` 是固定在 `393742353e7f679f5be8838b30acfd362e05bf98` 的 Git 子模块。已有工作副本可执行 `git submodule update --init --recursive` 补齐上游源码。Git 仓库不包含 .NET SDK、编译产物或个人游戏存档。
 
@@ -87,7 +91,7 @@ open "dist/PKHeX for Mac.app"
 
 ## 限制与安全
 
-这是预览，不是完整 PKHeX：未实现从零生成/删除宝可梦、修改物种、背包、完整训练家资料或神秘礼物编辑。尚未对所有游戏格式进行真实存档回归测试；第一、二世代个体值只读。上游支持不代表每种格式都已在这个客户端验证。
+这是实用 1.0，不是完整 PKHeX：未实现从零生成/删除宝可梦、修改物种、完整背包/图鉴/训练家资料或神秘礼物编辑。自动化覆盖合成 Emerald、XY、BDSP 存档的多项流程；其他格式为实验性支持，未完成所有游戏和 macOS 版本的实机回归。第一、二世代个体值只读。
 
 原存档校验失败时会警告，但仍可浏览；另存可能重新计算校验和，不能据此判断原文件已被修复。合法性检查通过不代表官方认可，也不保证联网安全。请始终独立备份存档。
 

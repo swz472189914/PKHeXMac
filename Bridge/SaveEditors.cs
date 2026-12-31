@@ -71,7 +71,10 @@ internal sealed partial class SaveSession
         ValidateBox(sav, box); if (focus.HasValue) ValidateSlot(sav, box, focus.Value);
         if (entry.Seen == seen && entry.Caught == caught) return new DexResult(Snapshot(sav, box, focus), dex);
         var staged = sav.Clone();
-        staged.SetSeen((ushort)species, seen); staged.SetCaught((ushort)species, caught);
+        // BDSP exposes the state machine on Zukan, but does not override SaveFile's no-op setters.
+        if (staged is SAV8BS bdsp)
+            bdsp.Zukan.SetState((ushort)species, caught ? ZukanState8b.Caught : seen ? ZukanState8b.Seen : ZukanState8b.None);
+        else { staged.SetSeen((ushort)species, seen); staged.SetCaught((ushort)species, caught); }
         if (staged.GetSeen((ushort)species) != seen || staged.GetCaught((ushort)species) != caught)
             throw new InvalidOperationException("该格式无法完整保存所选图鉴状态，修改未应用。");
         var result = Snapshot(staged, box, focus); var updated = Dex(staged); CommitEdit(staged);
