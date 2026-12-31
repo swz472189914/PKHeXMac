@@ -1,6 +1,7 @@
 import XCTest
 import AppKit
 import SwiftUI
+import Combine
 @testable import PKHeXMac
 
 final class PKHeXMacTests: XCTestCase {
@@ -14,6 +15,9 @@ final class PKHeXMacTests: XCTestCase {
         let overview = try await bridge.request(BridgeRequest(command: "demo"), as: SaveOverview.self)
         XCTAssertTrue(overview.isDemo)
         XCTAssertEqual(overview.boxes.first?.count, 12)
+        XCTAssertEqual(overview.catalog.natures.count, 25)
+        XCTAssertTrue(overview.catalog.moves.contains(where: { $0.id == 85 }))
+        XCTAssertFalse(overview.history.hasChanges)
         let box = try await bridge.request(BridgeRequest(command: "box", box: 0), as: BoxContents.self)
         XCTAssertEqual(box.slots.count, 30)
         XCTAssertEqual(box.slots.filter(\.occupied).count, 12)
@@ -48,6 +52,81 @@ final class PKHeXMacTests: XCTestCase {
         // A rejected request must not desynchronize the next JSON response.
         let party = try await bridge.request(BridgeRequest(command: "box", box: -1), as: BoxContents.self)
         XCTAssertEqual(party.slots.count, 3)
+    }
+
+    func testAdvancedEditingAndUndoRedo() async throws {
+        let bridge = CoreBridge(executableURL: executable)
+        let overview = try await bridge.request(BridgeRequest(command: "demo"), as: SaveOverview.self)
+        let detail = try await bridge.request(BridgeRequest(command: "detail", box: 0, slot: 0), as: PokemonDetail.self)
+        var draft = EditDraft(detail)
+        draft.evs = [252, 0, 0, 252, 6, 0]
+        draft.natureId = 3
+        draft.itemId = try XCTUnwrap(overview.catalog.items.first(where: { $0.id > 0 })).id
+        draft.moveIds = [85, 98, 33, 0]
+        XCTAssertNil(draft.validationError(for: detail))
+        let updated = try await bridge.request(BridgeRequest(command: "update", box: 0, slot: 0,
+            nickname: draft.nickname, level: draft.level, friendship: draft.friendship, ivs: draft.ivs,
+            evs: draft.evs, natureId: draft.natureId, itemId: draft.itemId, moveIds: draft.moveIds), as: PokemonDetail.self)
+        XCTAssertEqual(updated.evs, draft.evs)
+        XCTAssertEqual(updated.natureId, 3)
+        XCTAssertEqual(updated.moveIds, [85, 98, 33, 0])
+        XCTAssertTrue(updated.history.canUndo)
+        XCTAssertTrue(updated.history.hasChanges)
+        let undone = try await bridge.request(BridgeRequest(command: "undo", box: 0, slot: 0), as: HistoryResult.self)
+        XCTAssertEqual(undone.detail?.evs, detail.evs)
+        XCTAssertFalse(undone.history.hasChanges)
+        XCTAssertTrue(undone.history.canRedo)
+        let redone = try await bridge.request(BridgeRequest(command: "redo", box: 0), as: HistoryResult.self)
+        XCTAssertNil(redone.detail)
+        XCTAssertTrue(redone.history.hasChanges)
+        XCTAssertEqual(redone.contents.slots.first?.species, 25)
+        draft.evs = [252, 252, 252, 0, 0, 0]
+        XCTAssertNotNil(draft.validationError(for: updated))
+        draft = EditDraft(updated)
+        draft.moveIds = [85, 85, 0, 0]
+        XCTAssertNotNil(draft.validationError(for: updated))
+        draft.moveIds = [85, 0, 98, 0]
+        XCTAssertNotNil(draft.validationError(for: updated))
+        draft = EditDraft(updated)
+        draft.natureId = 25
+        XCTAssertNotNil(draft.validationError(for: updated))
+    }
+
+    @MainActor
+    func testAppModelAppliesAndRestoresHistory() async {
+        let model = AppModel(bridge: CoreBridge(executableURL: executable))
+        await complete(model, action: model.loadDemo)
+        XCTAssertNil(model.error)
+        XCTAssertNotNil(model.detail)
+        XCTAssertFalse(model.hasUnsavedChanges)
+        model.draft?.evs = [252, 0, 0, 252, 6, 0]
+        model.draft?.natureId = 3
+        XCTAssertTrue(model.canApply)
+        await complete(model, action: model.apply)
+        XCTAssertNil(model.error)
+        XCTAssertTrue(model.canUndo)
+        XCTAssertTrue(model.hasAppliedChanges)
+        XCTAssertEqual(model.detail?.evs, [252, 0, 0, 252, 6, 0])
+        await complete(model, action: model.undo)
+        XCTAssertFalse(model.hasUnsavedChanges)
+        XCTAssertTrue(model.canRedo)
+        XCTAssertEqual(model.draft?.evs, [0, 0, 0, 0, 0, 0])
+        await complete(model, action: model.redo)
+        XCTAssertTrue(model.hasAppliedChanges)
+        XCTAssertFalse(model.canExport)
+        model.draft?.nickname = "Unsaved"
+        XCTAssertFalse(model.canUndo, "Don't silently discard an unapplied draft")
+        model.resetDraft()
+        XCTAssertTrue(model.canUndo)
+    }
+
+    @MainActor
+    private func complete(_ model: AppModel, action: () -> Void) async {
+        let done = expectation(description: "Model operation completed")
+        let subscription = model.$busy.dropFirst().filter { !$0 }.first().sink { _ in done.fulfill() }
+        action()
+        await fulfillment(of: [done], timeout: 10)
+        withExtendedLifetime(subscription) {}
     }
 
     func testMissingHelperReportsActionableError() async {

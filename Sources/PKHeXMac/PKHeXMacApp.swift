@@ -30,11 +30,18 @@ struct PKHeXMacApp: App {
                 Button("应用当前编辑", action: model.apply)
                     .keyboardShortcut("s", modifiers: [.command, .shift]).disabled(!model.canApply)
             }
+            CommandGroup(after: .undoRedo) {
+                Divider()
+                Button("撤销已应用修改", action: model.undo)
+                    .keyboardShortcut("z", modifiers: [.command, .option]).disabled(!model.canUndo)
+                Button("重做已应用修改", action: model.redo)
+                    .keyboardShortcut("z", modifiers: [.command, .option, .shift]).disabled(!model.canRedo)
+            }
             CommandGroup(replacing: .appInfo) {
                 Button("关于 PKHeX for Mac") {
                     NSApp.orderFrontStandardAboutPanel(options: [
                         .applicationName: "PKHeX for Mac · Preview",
-                        .applicationVersion: "0.1.0",
+                        .applicationVersion: "0.2.0",
                         .credits: NSAttributedString(string: "非官方 SwiftUI 客户端\n基于 kwsch/PKHeX · GPL-3.0-or-later\n所有处理均在本机完成")
                     ])
                 }
@@ -58,8 +65,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard let model else { return true }
         guard !model.busy, model.confirmDiscard(all: true) else { return false }
         // The quit callback need not ask twice after an approved window close.
-        model.resetDraft()
-        model.hasAppliedChanges = false
+        model.discardChangesForClose()
         return true
     }
 }

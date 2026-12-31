@@ -11,16 +11,21 @@ final class AppModel: ObservableObject {
     @Published var selectedSlot: Int?
     @Published var search = ""
     @Published var busy = false
-    @Published var hasAppliedChanges = false
+    @Published var history: HistoryState = .empty
     @Published var status = "就绪 · 所有处理均在本机完成"
     @Published var error: String?
-    private let bridge = CoreBridge()
+    private let bridge: CoreBridge
+
+    init(bridge: CoreBridge = CoreBridge()) { self.bridge = bridge }
 
     var hasDraftChanges: Bool {
         guard let detail, let draft else { return false }
         return draft != EditDraft(detail)
     }
     var hasUnsavedChanges: Bool { hasDraftChanges || hasAppliedChanges }
+    var hasAppliedChanges: Bool { history.hasChanges }
+    var canUndo: Bool { !busy && !hasDraftChanges && history.canUndo }
+    var canRedo: Bool { !busy && !hasDraftChanges && history.canRedo }
     var canExport: Bool { overview != nil && overview?.isDemo == false && !busy && !hasDraftChanges }
     var canApply: Bool {
         guard let detail, let draft else { return false }
@@ -75,7 +80,7 @@ final class AppModel: ObservableObject {
         detail = nil
         draft = nil
         selectedSlot = nil
-        hasAppliedChanges = false
+        history = value.history
         search = ""
     }
 
@@ -112,26 +117,49 @@ final class AppModel: ObservableObject {
         detail = value
         selectedSlot = slot
         draft = EditDraft(value)
+        history = value.history
     }
 
     func apply() {
         guard canApply, let detail, let draft else { return }
         perform {
             let request = BridgeRequest(command: "update", box: detail.box, slot: detail.pokemon.slot,
-                nickname: draft.nickname, level: draft.level, friendship: draft.friendship, ivs: draft.ivs)
+                nickname: draft.nickname, level: draft.level, friendship: draft.friendship, ivs: draft.ivs,
+                evs: draft.evs, natureId: draft.natureId, itemId: draft.itemId, moveIds: draft.moveIds)
             let updated = try await self.bridge.request(request, as: PokemonDetail.self)
             self.detail = updated
             self.draft = EditDraft(updated)
             if let index = self.contents?.slots.firstIndex(where: { $0.slot == updated.pokemon.slot }) {
                 self.contents?.slots[index] = updated.pokemon
             }
-            self.hasAppliedChanges = true
+            self.history = updated.history
             self.status = "修改已应用到内存 · 尚未写入文件"
         }
     }
 
     func resetDraft() {
         if let detail { draft = EditDraft(detail) }
+    }
+
+    func undo() { changeHistory(backwards: true) }
+    func redo() { changeHistory(backwards: false) }
+
+    private func changeHistory(backwards: Bool) {
+        guard backwards ? canUndo : canRedo else { return }
+        perform {
+            let request = BridgeRequest(command: backwards ? "undo" : "redo", box: self.selectedBox, slot: self.selectedSlot)
+            let result = try await self.bridge.request(request, as: HistoryResult.self)
+            self.contents = result.contents
+            self.detail = result.detail
+            self.draft = result.detail.map(EditDraft.init)
+            self.history = result.history
+            self.status = backwards ? "已撤销上次应用 · 原存档未改动" : "已重做修改 · 原存档未改动"
+        }
+    }
+
+    func discardChangesForClose() {
+        resetDraft()
+        history = .empty
     }
 
     func exportPanel() {
@@ -146,7 +174,7 @@ final class AppModel: ObservableObject {
         if panel.runModal() == .OK, let url = panel.url {
             perform {
                 let result = try await self.bridge.request(BridgeRequest(command: "export", path: url.path), as: ExportResult.self)
-                self.hasAppliedChanges = false
+                self.history = result.history
                 self.status = "已另存为 \(URL(fileURLWithPath: result.path).lastPathComponent) · 原文件未改动"
                 NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: result.path)])
             }

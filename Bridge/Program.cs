@@ -39,6 +39,15 @@ internal sealed class SaveSession
     private string? source;
     private bool demo;
     private readonly GameStrings strings = GameInfo.GetStrings("zh-Hans");
+    private readonly GameDataSource dataSource;
+    private readonly List<HistoryEntry> undo = [];
+    private readonly List<HistoryEntry> redo = [];
+    private int revision;
+    private int nextRevision;
+    private int exportedRevision;
+    internal HistoryState History => new(undo.Count > 0, redo.Count > 0, revision != exportedRevision);
+
+    internal SaveSession() => dataSource = new GameDataSource(strings);
 
     internal object Handle(JsonElement request)
     {
@@ -49,6 +58,8 @@ internal sealed class SaveSession
             "box" => Box(request.GetProperty("box").GetInt32()),
             "detail" => Detail(request.GetProperty("box").GetInt32(), request.GetProperty("slot").GetInt32()),
             "update" => Update(request),
+            "undo" => ChangeHistory(true, request),
+            "redo" => ChangeHistory(false, request),
             "export" => Export(request.GetProperty("path").GetString() ?? ""),
             _ => throw new InvalidOperationException("未知命令。"),
         };
@@ -69,6 +80,7 @@ internal sealed class SaveSession
         save = candidate;
         source = fullPath;
         demo = false;
+        ResetHistory();
         return overview;
     }
 
@@ -79,6 +91,7 @@ internal sealed class SaveSession
         save = candidate;
         source = null;
         demo = true;
+        ResetHistory();
         return overview;
     }
 
@@ -92,13 +105,33 @@ internal sealed class SaveSession
         }).ToArray();
         return new SaveOverview(fileName, sav.Version.ToString(), sav.Generation, sav.OT, sav.DisplayTID,
             sav.PlayTimeString, sav.ChecksumsValid, isDemo, boxes, sav.HasParty ? sav.PartyCount : 0,
-            sav.BoxSlotCount, Math.Clamp(sav.CurrentBox, 0, Math.Max(0, boxes.Length - 1)));
+            sav.BoxSlotCount, Math.Clamp(sav.CurrentBox, 0, Math.Max(0, boxes.Length - 1)),
+            Catalog(sav), new HistoryState(false, false, false));
     }
+
+    private EditorCatalog Catalog(SaveFile sav)
+    {
+        // Use PKHeX's own game-sensitive catalogs, including old item IDs and LGPE move restrictions.
+        var filtered = new FilteredGameDataSource(sav, dataSource);
+        var heldItems = Options(filtered.Items);
+        var moves = Options(filtered.Moves);
+        var natures = filtered.Natures.Select(x => new EditorOption(x.Value, x.Text)).ToArray();
+        return new EditorCatalog(heldItems, moves, natures);
+    }
+
+    private static EditorOption[] Options(IReadOnlyList<ComboItem> source) => source
+        .Select(x => new EditorOption(x.Value, x.Value == 0 ? "无" : x.Text))
+        .Append(new EditorOption(0, "无")).DistinctBy(x => x.Id).OrderBy(x => x.Id).ToArray();
 
     internal BoxContents Box(int box)
     {
         var sav = RequireSave();
         ValidateBox(sav, box);
+        return Box(sav, box);
+    }
+
+    private BoxContents Box(SaveFile sav, int box)
+    {
         int count = box == -1 ? sav.PartyCount : sav.BoxSlotCount;
         return new BoxContents(box, Enumerable.Range(0, count).Select(slot =>
             Summary(sav, GetEntity(sav, box, slot), box, slot)).ToArray());
@@ -128,14 +161,19 @@ internal sealed class SaveSession
             box == -1 ? StorageSlotType.Party : StorageSlotType.Box);
         return new PokemonDetail(box, summary, pk.OriginalTrainerName, pk.DisplayTID, pk.CurrentFriendship,
             Name(strings.natures, (int)pk.Nature), Name(strings.abilitylist, pk.Ability),
-            Name(strings.itemlist, pk.HeldItem),
+            Name(strings.GetItemStrings(sav.Context, sav.Version), pk.HeldItem),
             new[] { pk.IV_HP, pk.IV_ATK, pk.IV_DEF, pk.IV_SPA, pk.IV_SPD, pk.IV_SPE },
             new[] { pk.EV_HP, pk.EV_ATK, pk.EV_DEF, pk.EV_SPA, pk.EV_SPD, pk.EV_SPE },
             new[] { pk.Move1, pk.Move2, pk.Move3, pk.Move4 }.Select(m => Name(strings.movelist, m)).ToArray(),
             sav.MaxIV, sav.MaxStringLengthNickname, sav.Generation >= 3,
             analysis?.Valid ?? false, analysis?.Parsed ?? false,
-            analysis?.Report("zh-Hans", true) ?? "空位无需检查。");
+            analysis?.Report("zh-Hans", true) ?? "空位无需检查。",
+            (int)pk.Nature, pk.HeldItem, new[] { (int)pk.Move1, pk.Move2, pk.Move3, pk.Move4 },
+            Math.Min(sav.MaxEV, pk.MaxEV), CanEditEVs(sav, pk), pk.Format >= 5,
+            Name(strings.natures, (int)pk.StatAlignment), History);
     }
+
+    private static bool CanEditEVs(SaveFile sav, PKM pk) => sav.Generation >= 3 && pk is not (PB7 or PA8);
 
     internal PokemonDetail Update(JsonElement request)
     {
@@ -163,7 +201,39 @@ internal sealed class SaveSession
         if (sav.Generation < 3 && !ivs.SequenceEqual(originalIVs))
             throw new InvalidOperationException("第一、二世代的个体值暂不支持编辑。");
 
-        bool statsChanged = level != pk.CurrentLevel || !ivs.SequenceEqual(originalIVs);
+        int[] originalEVs = { pk.EV_HP, pk.EV_ATK, pk.EV_DEF, pk.EV_SPA, pk.EV_SPD, pk.EV_SPE };
+        int[] originalMoves = { pk.Move1, pk.Move2, pk.Move3, pk.Move4 };
+        int[] evs = ReadArray(request, "evs", originalEVs);
+        int[] moves = ReadArray(request, "moveIds", originalMoves);
+        int nature = request.TryGetProperty("natureId", out var natureValue) ? natureValue.GetInt32() : (int)pk.Nature;
+        int item = request.TryGetProperty("itemId", out var itemValue) ? itemValue.GetInt32() : pk.HeldItem;
+        bool evsChanged = !evs.SequenceEqual(originalEVs);
+        bool movesChanged = !moves.SequenceEqual(originalMoves);
+        bool natureChanged = nature != (int)pk.Nature;
+        bool itemChanged = item != pk.HeldItem;
+        if (evs.Length != 6)
+            throw new InvalidOperationException("需要 6 项努力值。");
+        if (evsChanged && (!CanEditEVs(sav, pk) || evs.Any(x => x < 0 || x > Math.Min(sav.MaxEV, pk.MaxEV)) || evs.Sum() > EffortValues.Max510))
+            throw new InvalidOperationException($"该格式不支持这些努力值。每项最多 {Math.Min(sav.MaxEV, pk.MaxEV)}，总和最多 510；LGPE、阿尔宙斯和第一、二世代暂为只读。");
+        if (natureChanged && (pk.Format < 5 || nature is < 0 or > 24))
+            throw new InvalidOperationException("性格值应为 0–24；前四世代的性格关联 PID，暂不支持修改。");
+        if (itemChanged && (item < 0 || item > sav.MaxItemID || (item != 0 && !sav.HeldItems.Contains((ushort)item))))
+            throw new InvalidOperationException("该游戏不支持携带这个道具。");
+        if (moves.Length != 4)
+            throw new InvalidOperationException("需要 4 个招式位置。");
+        if (movesChanged)
+        {
+            var allowedMoves = Catalog(sav).Moves.Select(x => x.Id).ToHashSet();
+            if (moves.Any(x => !allowedMoves.Contains(x)))
+                throw new InvalidOperationException("招式编号无效或该游戏不支持此招式。");
+            var nonzero = moves.Where(x => x != 0).ToArray();
+            if (nonzero.Length == 0 || nonzero.Distinct().Count() != nonzero.Length || !moves.Take(nonzero.Length).SequenceEqual(nonzero))
+                throw new InvalidOperationException("至少保留一个招式；招式不能重复，空位置必须在末尾。");
+        }
+
+        bool statsChanged = level != pk.CurrentLevel || !ivs.SequenceEqual(originalIVs) || evsChanged || natureChanged;
+        if (!statsChanged && !movesChanged && !itemChanged && nickname == pk.Nickname && friendship == pk.CurrentFriendship)
+            return Describe(sav, pk, box, slot);
         if (nickname != pk.Nickname)
         {
             pk.Nickname = nickname;
@@ -181,6 +251,32 @@ internal sealed class SaveSession
             pk.IV_HP = ivs[0]; pk.IV_ATK = ivs[1]; pk.IV_DEF = ivs[2];
             pk.IV_SPA = ivs[3]; pk.IV_SPD = ivs[4]; pk.IV_SPE = ivs[5];
         }
+        if (evsChanged)
+        {
+            pk.EV_HP = evs[0]; pk.EV_ATK = evs[1]; pk.EV_DEF = evs[2];
+            pk.EV_SPA = evs[3]; pk.EV_SPD = evs[4]; pk.EV_SPE = evs[5];
+        }
+        if (natureChanged)
+        {
+            bool minted = pk.StatAlignment != pk.Nature;
+            pk.Nature = (Nature)nature;
+            // Keep an existing mint's stat nature; otherwise both natures follow the edit.
+            if (!minted) pk.StatAlignment = (Nature)nature;
+        }
+        if (itemChanged) pk.HeldItem = item;
+        for (int i = 0; i < moves.Length; i++)
+        {
+            if (moves[i] == originalMoves[i]) continue;
+            pk.SetMove(i, (ushort)moves[i]);
+            switch (i)
+            {
+                case 0: pk.Move1_PPUps = 0; break;
+                case 1: pk.Move2_PPUps = 0; break;
+                case 2: pk.Move3_PPUps = 0; break;
+                case 3: pk.Move4_PPUps = 0; break;
+            }
+            pk.HealPPIndex(i);
+        }
         if (statsChanged && (box == -1 || pk.PartyStatsPresent))
         {
             int hp = pk.Stat_HPCurrent;
@@ -196,8 +292,43 @@ internal sealed class SaveSession
         if (box == -1) staged.SetPartySlotAtIndex(pk, slot, settings);
         else staged.SetBoxSlotAtIndex(pk, box, slot, settings);
         var result = Describe(staged, GetEntity(staged, box, slot), box, slot);
+        undo.Add(new HistoryEntry(sav, revision));
+        if (undo.Count > 20) undo.RemoveAt(0);
+        redo.Clear();
+        revision = ++nextRevision;
         save = staged;
-        return result;
+        return result with { History = History };
+    }
+
+    private static int[] ReadArray(JsonElement request, string name, int[] original) =>
+        request.TryGetProperty(name, out var value) ? value.EnumerateArray().Select(x => x.GetInt32()).ToArray() : original;
+
+    private void ResetHistory()
+    {
+        undo.Clear();
+        redo.Clear();
+        revision = nextRevision = exportedRevision = 0;
+    }
+
+    internal HistoryResult ChangeHistory(bool backwards, JsonElement request)
+    {
+        var sav = RequireSave();
+        int box = request.GetProperty("box").GetInt32();
+        int? slot = request.TryGetProperty("slot", out var slotValue) ? slotValue.GetInt32() : null;
+        ValidateBox(sav, box);
+        if (slot.HasValue) ValidateSlot(sav, box, slot.Value);
+        var from = backwards ? undo : redo;
+        var to = backwards ? redo : undo;
+        if (from.Count == 0)
+            throw new InvalidOperationException(backwards ? "没有可撤销的修改。" : "没有可重做的修改。");
+        var entry = from[^1];
+        var contents = Box(entry.Save, box);
+        var detail = slot.HasValue ? Describe(entry.Save, GetEntity(entry.Save, box, slot.Value), box, slot.Value) : null;
+        to.Add(new HistoryEntry(sav, revision));
+        from.RemoveAt(from.Count - 1);
+        save = entry.Save;
+        revision = entry.Revision;
+        return new HistoryResult(History, contents, detail is null ? null : detail with { History = History });
     }
 
     internal object Export(string path)
@@ -223,7 +354,8 @@ internal sealed class SaveSession
         {
             if (File.Exists(temp)) File.Delete(temp);
         }
-        return new { path = output, bytes = bytes.Length };
+        exportedRevision = revision;
+        return new ExportResult(output, bytes.Length, History);
     }
 
     private SaveFile RequireSave() => save ?? throw new InvalidOperationException("请先打开存档。");
@@ -274,10 +406,18 @@ internal sealed class SaveSession
 
 internal record BoxSummary(int Id, string Name, int Count);
 internal record SaveOverview(string FileName, string Game, int Generation, string Trainer, uint TrainerId,
-    string PlayTime, bool ChecksumsValid, bool IsDemo, BoxSummary[] Boxes, int PartyCount, int BoxSlotCount, int CurrentBox);
+    string PlayTime, bool ChecksumsValid, bool IsDemo, BoxSummary[] Boxes, int PartyCount, int BoxSlotCount, int CurrentBox,
+    EditorCatalog Catalog, HistoryState History);
 internal record BoxContents(int Box, PokemonSummary[] Slots);
 internal record PokemonSummary(int Slot, int Species, int Form, string SpeciesName, string Nickname, int Level,
     bool IsShiny, bool IsEgg, bool DataValid, bool Locked, int Type1, int Type2);
 internal record PokemonDetail(int Box, PokemonSummary Pokemon, string Trainer, uint TrainerId, int Friendship,
     string Nature, string Ability, string Item, int[] Ivs, int[] Evs, string[] Moves, int MaxIV, int MaxNicknameLength,
-    bool CanEditIVs, bool Legal, bool Parsed, string Report);
+    bool CanEditIVs, bool Legal, bool Parsed, string Report, int NatureId, int ItemId, int[] MoveIds,
+    int MaxEV, bool CanEditEVs, bool CanEditNature, string StatNature, HistoryState History);
+internal record EditorOption(int Id, string Name);
+internal record EditorCatalog(EditorOption[] Items, EditorOption[] Moves, EditorOption[] Natures);
+internal record HistoryState(bool CanUndo, bool CanRedo, bool HasChanges);
+internal record HistoryEntry(SaveFile Save, int Revision);
+internal record HistoryResult(HistoryState History, BoxContents Contents, PokemonDetail? Detail);
+internal record ExportResult(string Path, int Bytes, HistoryState History);

@@ -13,6 +13,8 @@ struct SaveOverview: Decodable, Sendable {
     let partyCount: Int
     let boxSlotCount: Int
     let currentBox: Int
+    let catalog: EditorCatalog
+    let history: HistoryState
 }
 
 struct BoxSummary: Decodable, Identifiable, Sendable {
@@ -61,6 +63,38 @@ struct PokemonDetail: Decodable, Sendable {
     let legal: Bool
     let parsed: Bool
     let report: String
+    let natureId: Int
+    let itemId: Int
+    let moveIds: [Int]
+    let maxEV: Int
+    let canEditEVs: Bool
+    let canEditNature: Bool
+    let statNature: String
+    let history: HistoryState
+}
+
+struct EditorOption: Decodable, Identifiable, Sendable {
+    let id: Int
+    let name: String
+}
+
+struct EditorCatalog: Decodable, Sendable {
+    let items: [EditorOption]
+    let moves: [EditorOption]
+    let natures: [EditorOption]
+}
+
+struct HistoryState: Decodable, Sendable {
+    let canUndo: Bool
+    let canRedo: Bool
+    let hasChanges: Bool
+    static let empty = HistoryState(canUndo: false, canRedo: false, hasChanges: false)
+}
+
+struct HistoryResult: Decodable, Sendable {
+    let history: HistoryState
+    let contents: BoxContents
+    let detail: PokemonDetail?
 }
 
 struct EditDraft: Equatable {
@@ -68,12 +102,20 @@ struct EditDraft: Equatable {
     var level: Int
     var friendship: Int
     var ivs: [Int]
+    var evs: [Int]
+    var natureId: Int
+    var itemId: Int
+    var moveIds: [Int]
 
     init(_ detail: PokemonDetail) {
         nickname = detail.pokemon.nickname
         level = detail.pokemon.level
         friendship = detail.friendship
         ivs = detail.ivs
+        evs = detail.evs
+        natureId = detail.natureId
+        itemId = detail.itemId
+        moveIds = detail.moveIds
     }
 
     func validationError(for detail: PokemonDetail) -> String? {
@@ -88,6 +130,24 @@ struct EditDraft: Equatable {
             return "每项个体值应为 0–\(detail.maxIV)。"
         }
         if !detail.canEditIVs && ivs != detail.ivs { return "该世代暂不支持编辑个体值。" }
+        if evs.count != 6 { return "需要 6 项努力值。" }
+        if evs != detail.evs {
+            if !detail.canEditEVs { return "该格式的努力值暂为只读。" }
+            if evs.contains(where: { !(0...detail.maxEV).contains($0) }) { return "每项努力值应为 0–\(detail.maxEV)。" }
+            if evs.reduce(0, +) > 510 { return "努力值总和不能超过 510。" }
+        }
+        if natureId != detail.natureId && (!detail.canEditNature || !(0...24).contains(natureId)) {
+            return "前四世代性格关联 PID，暂为只读；性格编号应为 0–24。"
+        }
+        if itemId < 0 { return "道具编号不能为负数。" }
+        if moveIds.count != 4 { return "需要 4 个招式位置。" }
+        if moveIds != detail.moveIds {
+            let occupied = moveIds.filter { $0 != 0 }
+            if moveIds.contains(where: { $0 < 0 }) || occupied.isEmpty || Set(occupied).count != occupied.count ||
+                Array(moveIds.prefix(occupied.count)) != occupied {
+                return "至少保留一个招式；招式不能重复，空位置必须在末尾。"
+            }
+        }
         return nil
     }
 }
@@ -101,11 +161,16 @@ struct BridgeRequest: Encodable, Sendable {
     var level: Int? = nil
     var friendship: Int? = nil
     var ivs: [Int]? = nil
+    var evs: [Int]? = nil
+    var natureId: Int? = nil
+    var itemId: Int? = nil
+    var moveIds: [Int]? = nil
 }
 
 struct ExportResult: Decodable, Sendable {
     let path: String
     let bytes: Int
+    let history: HistoryState
 }
 
 struct BridgeResponse<T: Decodable>: Decodable {

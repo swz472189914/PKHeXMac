@@ -24,16 +24,7 @@ struct InspectorView: View {
                         Divider()
                         stats(detail)
                         Divider()
-                        sectionTitle("招式", subtitle: "只读")
-                        VStack(spacing: 6) {
-                            ForEach(Array(detail.moves.enumerated()), id: \.offset) { index, move in
-                                HStack {
-                                    Text("\(index + 1)").font(.system(size: 10, design: .monospaced)).foregroundStyle(.tertiary)
-                                    Text(move).font(.system(size: 11))
-                                    Spacer()
-                                }.padding(9).background(Theme.sidebar, in: RoundedRectangle(cornerRadius: 6))
-                            }
-                        }
+                        moves(detail)
                         Divider()
                         legality(detail)
                     }.padding(20)
@@ -92,9 +83,23 @@ struct InspectorView: View {
                     Text("\(model.draft?.friendship ?? detail.friendship)").monospacedDigit().frame(width: 32, alignment: .trailing)
                 }.frame(width: 110)
             }
-            readOnlyRow("性格", value: detail.nature)
+            LabeledContent("原始性格") {
+                OptionPicker(title: "选择性格", options: model.overview?.catalog.natures ?? [],
+                    selection: draftBinding(\.natureId, fallback: detail.natureId), fallbackName: detail.nature)
+                    .frame(width: 165).disabled(!detail.canEditNature)
+            }
+            if !detail.canEditNature {
+                Text("前四世代性格关联 PID，暂为只读。")
+                    .font(.system(size: 9)).foregroundStyle(.tertiary)
+            } else if detail.statNature != detail.nature {
+                readOnlyRow("薄荷性格（保留）", value: detail.statNature)
+            }
             readOnlyRow("特性", value: detail.ability)
-            readOnlyRow("携带道具", value: detail.item)
+            LabeledContent("携带道具") {
+                OptionPicker(title: "选择携带道具", options: model.overview?.catalog.items ?? [],
+                    selection: draftBinding(\.itemId, fallback: detail.itemId), fallbackName: detail.item)
+                    .frame(width: 165)
+            }
             if detail.pokemon.locked || !detail.pokemon.dataValid {
                 Label(detail.pokemon.locked ? "游戏锁定的位置，不能编辑。" : "数据校验失败，不能编辑。", systemImage: "lock")
                     .font(.system(size: 10)).foregroundStyle(.orange)
@@ -112,33 +117,50 @@ struct InspectorView: View {
 
     private func stats(_ detail: PokemonDetail) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            sectionTitle("能力数据", subtitle: detail.canEditIVs ? "个体值可编辑" : "只读")
+            sectionTitle("能力数据", subtitle: detail.canEditEVs ? "个体值 / 努力值" : "努力值只读")
             HStack {
                 Text("能力").frame(width: 38, alignment: .leading)
                 Spacer()
-                Text("个体值").frame(width: 90)
-                Text("努力值").frame(width: 48, alignment: .trailing)
+                Text("个体值").frame(width: 80)
+                Text("努力值").frame(width: 80)
             }.font(.system(size: 9)).foregroundStyle(.tertiary)
             ForEach(0..<6, id: \.self) { index in
                 HStack(spacing: 8) {
                     Text(statNames[index]).font(.system(size: 11)).frame(width: 38, alignment: .leading)
-                    GeometryReader { geometry in
-                        RoundedRectangle(cornerRadius: 2).fill(Theme.accent.opacity(0.1))
-                            .overlay(alignment: .leading) {
-                                RoundedRectangle(cornerRadius: 2).fill(Theme.accent.opacity(0.55))
-                                    .frame(width: geometry.size.width * CGFloat(model.draft?.ivs[index] ?? detail.ivs[index]) / CGFloat(max(1, detail.maxIV)))
-                            }
-                    }.frame(height: 4)
-                    Stepper(value: Binding(get: { model.draft?.ivs[index] ?? detail.ivs[index] },
-                        set: { model.draft?.ivs[index] = $0 }), in: 0...detail.maxIV) {
-                        Text("\(model.draft?.ivs[index] ?? detail.ivs[index])")
-                            .font(.system(size: 10, design: .monospaced)).frame(width: 20, alignment: .trailing)
-                    }.frame(width: 82).disabled(!detail.canEditIVs || detail.pokemon.locked || !detail.pokemon.dataValid || model.busy)
-                    Text("\(detail.evs[index])").font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary)
-                        .frame(width: 35, alignment: .trailing)
+                    Spacer(minLength: 0)
+                    StatValueEditor(title: "\(statNames[index])个体值", value: Binding(
+                        get: { model.draft?.ivs[index] ?? detail.ivs[index] }, set: { model.draft?.ivs[index] = $0 }), maximum: detail.maxIV)
+                        .disabled(!detail.canEditIVs)
+                    StatValueEditor(title: "\(statNames[index])努力值", value: Binding(
+                        get: { model.draft?.evs[index] ?? detail.evs[index] }, set: { model.draft?.evs[index] = $0 }), maximum: detail.maxEV)
+                        .disabled(!detail.canEditEVs)
                 }
             }
-        }
+            if detail.canEditEVs {
+                let total = (model.draft?.evs ?? detail.evs).reduce(0, +)
+                HStack {
+                    Text("努力值总和")
+                    Spacer()
+                    Text("\(total) / 510").monospacedDigit().foregroundStyle(total > 510 ? .red : .secondary)
+                }.font(.system(size: 10)).foregroundStyle(.secondary)
+            }
+        }.disabled(model.busy || detail.pokemon.locked || !detail.pokemon.dataValid)
+    }
+
+    private func moves(_ detail: PokemonDetail) -> some View {
+        VStack(alignment: .leading, spacing: 9) {
+            sectionTitle("招式", subtitle: "可搜索名称 / 编号")
+            ForEach(0..<4, id: \.self) { index in
+                HStack {
+                    Text("\(index + 1)").font(.system(size: 10, design: .monospaced)).foregroundStyle(.tertiary)
+                    OptionPicker(title: "选择第 \(index + 1) 个招式", options: model.overview?.catalog.moves ?? [],
+                        selection: Binding(get: { model.draft?.moveIds[index] ?? detail.moveIds[index] },
+                            set: { model.draft?.moveIds[index] = $0 }), fallbackName: detail.moves[index])
+                }.padding(7).background(Theme.sidebar, in: RoundedRectangle(cornerRadius: 6))
+            }
+            Text("列表仅按游戏筛选，不保证该宝可梦能学会。更换招式会重置该位置的 PP 提升次数和 PP；应用后请检查报告。")
+                .font(.system(size: 9)).foregroundStyle(.secondary)
+        }.disabled(model.busy || detail.pokemon.locked || !detail.pokemon.dataValid)
     }
 
     private func legality(_ detail: PokemonDetail) -> some View {
@@ -171,5 +193,20 @@ struct InspectorView: View {
 
     private func draftBinding<T>(_ keyPath: WritableKeyPath<EditDraft, T>, fallback: T) -> Binding<T> {
         Binding(get: { model.draft?[keyPath: keyPath] ?? fallback }, set: { model.draft?[keyPath: keyPath] = $0 })
+    }
+}
+
+private struct StatValueEditor: View {
+    let title: String
+    @Binding var value: Int
+    let maximum: Int
+
+    var body: some View {
+        HStack(spacing: 4) {
+            TextField(title, value: $value, format: .number.grouping(.never))
+                .textFieldStyle(.roundedBorder).font(.system(size: 10, design: .monospaced))
+                .multilineTextAlignment(.trailing).frame(width: 43)
+            Stepper(title, value: $value, in: 0...maximum).labelsHidden().controlSize(.mini)
+        }.frame(width: 80).accessibilityElement(children: .contain).accessibilityLabel(title)
     }
 }

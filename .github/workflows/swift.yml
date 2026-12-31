@@ -8,15 +8,34 @@ on:
     branches: [ "main" ]
   pull_request:
     branches: [ "main" ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   build:
 
     runs-on: macos-latest
+    timeout-minutes: 20
 
     steps:
     - uses: actions/checkout@v4
+      with:
+        submodules: recursive
+    - uses: actions/setup-dotnet@v4
+      with:
+        dotnet-version: '10.0.x'
     - name: Build
-      run: swift build -v
+      run: bash scripts/build.sh
     - name: Run tests
-      run: swift test -v
+      run: bash scripts/test.sh
+    - name: Verify local signature
+      run: codesign --verify --deep --strict "dist/PKHeX for Mac.app"
+    - name: Archive preview
+      run: ditto -c -k --sequesterRsrc --keepParent "dist/PKHeX for Mac.app" dist/PKHeXMac-preview.zip
+    - uses: actions/upload-artifact@v4
+      with:
+        name: PKHeXMac-preview-${{ runner.arch }}
+        path: dist/PKHeXMac-preview.zip
+        if-no-files-found: error

@@ -33,6 +33,10 @@ struct ContentView: View {
                 }
             }
             ToolbarItemGroup(placement: .primaryAction) {
+                Button(action: model.undo) { Label("撤销已应用修改", systemImage: "arrow.uturn.backward") }
+                    .help("撤销已应用修改 · ⌥⌘Z").disabled(!model.canUndo)
+                Button(action: model.redo) { Label("重做已应用修改", systemImage: "arrow.uturn.forward") }
+                    .help("重做已应用修改 · ⇧⌥⌘Z").disabled(!model.canRedo)
                 Button(action: model.openPanel) { Label("打开存档", systemImage: "folder") }
                     .help("打开已解密的存档 · ⌘O").disabled(model.busy)
                 Button(action: model.exportPanel) { Label("另存为", systemImage: "square.and.arrow.down") }
@@ -182,7 +186,7 @@ struct ContentView: View {
                 }
             }
             HStack {
-                Label("基础编辑", systemImage: "slider.horizontal.3")
+                Label("基础与能力编辑", systemImage: "slider.horizontal.3")
                 Spacer()
                 Text("⌘O 打开   ·   ⌘S 另存为")
             }.font(.system(size: 10)).foregroundStyle(.tertiary).padding(.horizontal, 24).padding(.vertical, 16)
