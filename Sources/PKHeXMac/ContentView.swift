@@ -46,7 +46,8 @@ struct ContentView: View {
             }
         }
         .sheet(isPresented: $showingBoxNameEditor) { BoxNameEditor(model: model) }
-        .alert("操作未完成", isPresented: Binding(get: { model.error != nil && !showingBoxNameEditor }, set: { if !$0 { model.error = nil } })) {
+        .sheet(isPresented: $model.showingRearrange) { BoxSlotEditor(model: model) }
+        .alert("操作未完成", isPresented: Binding(get: { model.error != nil && !showingBoxNameEditor && !model.showingRearrange }, set: { if !$0 { model.error = nil } })) {
             Button("好", role: .cancel) { model.error = nil }
         } message: { Text(model.error ?? "") }
     }

@@ -14,6 +14,7 @@ final class AppModel: ObservableObject {
     @Published var history: HistoryState = .empty
     @Published var status = "就绪 · 所有处理均在本机完成"
     @Published var error: String?
+    @Published var showingRearrange = false
     private let bridge: CoreBridge
 
     init(bridge: CoreBridge = CoreBridge()) { self.bridge = bridge }
@@ -27,6 +28,10 @@ final class AppModel: ObservableObject {
     var canUndo: Bool { !busy && !hasDraftChanges && history.canUndo }
     var canRedo: Bool { !busy && !hasDraftChanges && history.canRedo }
     var canRenameBox: Bool { !busy && !hasDraftChanges && selectedBox >= 0 && overview?.canRenameBoxes == true }
+    var canRearrange: Bool {
+        !busy && !hasDraftChanges && selectedBox >= 0 && detail?.pokemon.occupied == true &&
+            detail?.pokemon.dataValid == true && detail?.pokemon.locked == false
+    }
     var canImportEntity: Bool {
         !busy && !hasDraftChanges && selectedSlot != nil && overview?.canUseEntityFiles == true &&
             detail?.pokemon.importProtected == false
@@ -164,11 +169,31 @@ final class AppModel: ObservableObject {
     }
 
     private func installHistoryResult(_ result: HistoryResult) {
+        selectedBox = result.contents.box
+        selectedSlot = result.detail?.pokemon.slot
         contents = result.contents
         detail = result.detail
         draft = result.detail.map(EditDraft.init)
         history = result.history
         overview?.boxes = result.boxes
+    }
+
+    func previewBox(_ box: Int) async throws -> BoxContents {
+        try await bridge.request(BridgeRequest(command: "box", box: box), as: BoxContents.self)
+    }
+
+    func rearrange(toBox: Int, slot: Int, confirmed: Bool, onSuccess: @escaping () -> Void = {}) {
+        guard canRearrange, let sourceSlot = selectedSlot else { return }
+        let sourceBox = selectedBox
+        perform {
+            let request = BridgeRequest(command: "swapBoxSlots", box: sourceBox, slot: sourceSlot,
+                targetBox: toBox, targetSlot: slot, confirmSwap: confirmed)
+            let result = try await self.bridge.request(request, as: HistoryResult.self)
+            self.installHistoryResult(result)
+            self.search = ""
+            self.status = "盒子整理已应用到内存 · 可撤销，原存档未改动"
+            onSuccess()
+        }
     }
 
     func importEntityPanel() {

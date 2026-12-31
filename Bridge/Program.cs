@@ -63,6 +63,7 @@ internal sealed class SaveSession
             "importEntity" => ImportEntity(request),
             "exportEntity" => ExportEntity(request),
             "renameBox" => RenameBox(request),
+            "swapBoxSlots" => SwapBoxSlots(request),
             "export" => Export(request.GetProperty("path").GetString() ?? ""),
             _ => throw new InvalidOperationException("未知命令。"),
         };
@@ -406,6 +407,31 @@ internal sealed class SaveSession
 
     private HistoryResult Snapshot(SaveFile sav, int box, int? slot) => new(History, Box(sav, box),
         slot.HasValue ? Describe(sav, GetEntity(sav, box, slot.Value), box, slot.Value) : null, BoxSummaries(sav));
+
+    internal HistoryResult SwapBoxSlots(JsonElement request)
+    {
+        var sav = RequireSave();
+        int box = request.GetProperty("box").GetInt32(), slot = request.GetProperty("slot").GetInt32();
+        int targetBox = request.GetProperty("targetBox").GetInt32(), targetSlot = request.GetProperty("targetSlot").GetInt32();
+        ValidateSlot(sav, box, slot);
+        ValidateSlot(sav, targetBox, targetSlot);
+        if (box < 0 || targetBox < 0)
+            throw new InvalidOperationException("目前只支持盒子之间整理，不支持与队伍互换。");
+        var pk = sav.GetBoxSlotAtIndex(box, slot);
+        if (pk.Species == 0 || !pk.Valid)
+            throw new InvalidOperationException("请选择数据校验正常的宝可梦作为来源。");
+        if (box == targetBox && slot == targetSlot) return Snapshot(sav, box, slot);
+        bool occupied = sav.GetBoxSlotAtIndex(targetBox, targetSlot).Species != 0;
+        if (occupied && !(request.TryGetProperty("confirmSwap", out var confirm) && confirm.GetBoolean()))
+            throw new InvalidOperationException("目标位置已有宝可梦，请明确确认交换，或选择空位。");
+        var staged = sav.Clone();
+        // Raw swap preserves entity bytes and lets PKHeX update game-specific slot pointers.
+        if (!staged.SwapBoxSlots(box, slot, targetBox, targetSlot))
+            throw new InvalidOperationException("来源或目标被游戏锁定/保护，无法移动或交换。");
+        var result = Snapshot(staged, targetBox, targetSlot);
+        CommitEdit(staged);
+        return result with { History = History, Detail = result.Detail! with { History = History } };
+    }
 
     internal ExportResult ExportEntity(JsonElement request)
     {

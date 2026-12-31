@@ -113,6 +113,7 @@ internal static class SelfTest
             Check(File.ReadAllBytes(input).SequenceEqual(original), "Source still unchanged after history operations");
             TestOtherFormats(directory);
             TestEntityFiles(directory, input, original);
+            TestRearrange(input, original);
             Console.WriteLine("PASS: parsing, advanced editing, validation, source protection, checksums, EXP/PP, party stats, history, format rules, entity import/export, box names.");
             return 0;
         }
@@ -304,6 +305,38 @@ internal static class SelfTest
         ExportEntity(session, entity);
         Reject(() => ImportEntity(session, entity, slot: 0, replace: true));
         Check(!session.History.HasChanges, "Protected imports do not mutate history");
+        using var swap = JsonDocument.Parse("{\"command\":\"swapBoxSlots\",\"box\":0,\"slot\":0,\"targetBox\":0,\"targetSlot\":29}");
+        Reject(() => session.Handle(swap.RootElement));
+        Check(!session.History.HasChanges, "Locked swap leaves history unchanged");
+    }
+
+    private static void TestRearrange(string input, byte[] original)
+    {
+        var session = new SaveSession();
+        session.Open(input);
+        HistoryResult Swap(int box, int slot, int targetBox, int targetSlot, bool confirm = false)
+        {
+            using var json = JsonDocument.Parse(JsonSerializer.Serialize(new { command = "swapBoxSlots", box, slot, targetBox, targetSlot, confirmSwap = confirm }));
+            return (HistoryResult)session.Handle(json.RootElement);
+        }
+        Check(!Swap(0, 0, 0, 0).History.HasChanges, "Same-slot swap is a no-op");
+        Reject(() => Swap(0, 0, 0, 1));
+        Reject(() => Swap(-1, 0, 0, 29));
+        Reject(() => Swap(0, 0, 0, 30));
+        Reject(() => Swap(0, 29, 0, 0));
+        var moved = Swap(0, 0, 1, 29);
+        Check(moved.Detail!.Pokemon.Species == 25 && moved.Boxes[0].Count == 11 && moved.Boxes[1].Count == 1, "Cross-box move updates counts");
+        Check(session.Box(0).Slots[0].Species == 0, "Move clears source");
+        ChangeHistoryAt(session, true, 0);
+        Check(session.Detail(0, 0).Pokemon.Species == 25 && !session.History.HasChanges, "Undo cross-box move");
+        var swapped = Swap(0, 0, 0, 1, true);
+        Check(swapped.Detail!.Pokemon.Species == 25 && session.Detail(0, 0).Pokemon.Species == 1, "Confirmed swap keeps both entities");
+        var expected = (SAV6XY)SaveUtil.GetSaveFile(input)!;
+        string output = Path.Combine(Path.GetDirectoryName(input)!, "swapped.sav");
+        session.Export(output);
+        var actual = SaveUtil.GetSaveFile(output)!;
+        Check(actual.GetBoxSlotAtIndex(0, 1).Data.SequenceEqual(expected.GetBoxSlotAtIndex(0, 0).Data), "Swap preserves exact entity data and PP");
+        Check(File.ReadAllBytes(input).SequenceEqual(original), "Rearrange never changes source file");
     }
 
     private static HistoryResult ImportEntity(SaveSession session, string path, int slot = 28, bool replace = false, int box = 0)

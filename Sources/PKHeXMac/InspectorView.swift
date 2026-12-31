@@ -35,6 +35,7 @@ struct InspectorView: View {
                         .disabled(!model.canImportEntity)
                     Button(action: model.exportEntityPanel) { Label("导出…", systemImage: "square.and.arrow.up") }
                         .disabled(!model.canExportEntity)
+                    Button("移动/交换…") { model.showingRearrange = true }.disabled(!model.canRearrange)
                     Spacer()
                 }.font(.system(size: 11)).padding(.horizontal, 14).padding(.top, 12)
                 HStack {

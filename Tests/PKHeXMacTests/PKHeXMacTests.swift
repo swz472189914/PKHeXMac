@@ -54,6 +54,24 @@ final class PKHeXMacTests: XCTestCase {
         XCTAssertEqual(party.slots.count, 3)
     }
 
+    @MainActor
+    func testBoxRearrangeAndUndo() async {
+        let model = AppModel(bridge: CoreBridge(executableURL: executable))
+        await complete(model, action: model.loadDemo)
+        XCTAssertTrue(model.canRearrange)
+        await complete(model) { model.rearrange(toBox: 1, slot: 29, confirmed: false) }
+        XCTAssertNil(model.error)
+        XCTAssertEqual(model.selectedBox, 1)
+        XCTAssertEqual(model.selectedSlot, 29)
+        XCTAssertEqual(model.detail?.pokemon.species, 25)
+        XCTAssertEqual(model.overview?.boxes[0].count, 11)
+        await complete(model, action: model.undo)
+        XCTAssertEqual(model.detail?.pokemon.species, 0)
+        XCTAssertFalse(model.hasUnsavedChanges)
+        await complete(model, action: model.redo)
+        XCTAssertEqual(model.detail?.pokemon.species, 25)
+    }
+
     func testAdvancedEditingAndUndoRedo() async throws {
         let bridge = CoreBridge(executableURL: executable)
         let overview = try await bridge.request(BridgeRequest(command: "demo"), as: SaveOverview.self)

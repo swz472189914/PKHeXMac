@@ -172,6 +172,9 @@ struct BridgeRequest: Encodable, Sendable {
     var moveIds: [Int]? = nil
     var name: String? = nil
     var replace: Bool? = nil
+    var targetBox: Int? = nil
+    var targetSlot: Int? = nil
+    var confirmSwap: Bool? = nil
 }
 
 struct ExportResult: Decodable, Sendable {
