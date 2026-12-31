@@ -27,6 +27,7 @@ with zipfile.ZipFile(dist / f"PKHeXMac-{version}-source.zip") as archive:
     assert archive.testzip() is None
     names = archive.namelist()
     assert any(name.endswith("Upstream/PKHeX.Core/PKHeX.Core.csproj") for name in names)
+    assert not any(Path(name).name.startswith("._") or "__MACOSX" in Path(name).parts for name in names), "AppleDouble metadata in source archive"
     assert any(name.endswith("scripts/build.sh") for name in names)
     assert not any(part in {".git", ".dotnet", ".build", "Backups", "Recovery", "bin", "obj"} for name in names for part in Path(name).parts)
 print("Verified release checksums, version, corresponding source and privacy constraints.")
