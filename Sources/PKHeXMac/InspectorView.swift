@@ -103,7 +103,24 @@ struct InspectorView: View {
             } else if detail.statNature != detail.nature {
                 readOnlyRow("薄荷性格（保留）", value: detail.statNature)
             }
-            readOnlyRow("特性", value: detail.ability)
+            LabeledContent("形态") {
+                OptionPicker(title: "选择形态", options: detail.forms.map { EditorOption(id: $0.id, name: $0.name) },
+                    selection: draftBinding(\.formId, fallback: detail.pokemon.form), fallbackName: "形态 \(detail.pokemon.form)")
+                    .frame(width: 165).disabled(!detail.canEditForm)
+            }
+            LabeledContent("特性") {
+                OptionPicker(title: "选择特性位置", options: detail.forms.first(where: { $0.id == model.draft?.formId })?.abilities ?? [],
+                    selection: draftBinding(\.abilitySlot, fallback: detail.abilitySlot), fallbackName: detail.ability)
+                    .frame(width: 165).disabled(!detail.canEditAbility)
+            }
+            LabeledContent("球种") {
+                OptionPicker(title: "选择球种", options: model.overview?.catalog.balls ?? [],
+                    selection: draftBinding(\.ballId, fallback: detail.ballId), fallbackName: detail.ball)
+                    .frame(width: 165)
+                    .disabled(!detail.canEditBall)
+            }
+            Text("特性与形态从第六世代起开放；战斗/合体及不符合性别的形态不提供。可用选项不等于合法获取，请检查报告。")
+                .font(.system(size: 9)).foregroundStyle(.secondary)
             LabeledContent("携带道具") {
                 OptionPicker(title: "选择携带道具", options: model.overview?.catalog.items ?? [],
                     selection: draftBinding(\.itemId, fallback: detail.itemId), fallbackName: detail.item)
@@ -121,6 +138,12 @@ struct InspectorView: View {
                     .font(.system(size: 10)).foregroundStyle(.secondary)
             }
         }.font(.system(size: 11))
+            .onChange(of: model.draft?.formId) { _, value in
+                if let form = detail.forms.first(where: { $0.id == value }),
+                   !form.abilities.contains(where: { $0.id == model.draft?.abilitySlot }) {
+                    model.draft?.abilitySlot = form.abilities.first?.id ?? -1
+                }
+            }
             .disabled(model.busy || detail.pokemon.locked || !detail.pokemon.dataValid)
     }
 

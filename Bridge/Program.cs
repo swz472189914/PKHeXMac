@@ -124,7 +124,8 @@ internal sealed class SaveSession
         var heldItems = Options(filtered.Items);
         var moves = Options(filtered.Moves);
         var natures = filtered.Natures.Select(x => new EditorOption(x.Value, x.Text)).ToArray();
-        return new EditorCatalog(heldItems, moves, natures);
+        var balls = filtered.Balls.Where(x => x.Value > 0).Select(x => new EditorOption(x.Value, x.Text)).ToArray();
+        return new EditorCatalog(heldItems, moves, natures, balls);
     }
 
     private static EditorOption[] Options(IReadOnlyList<ComboItem> source) => source
@@ -178,7 +179,30 @@ internal sealed class SaveSession
             analysis?.Report("zh-Hans", true) ?? "空位无需检查。",
             (int)pk.Nature, pk.HeldItem, new[] { (int)pk.Move1, pk.Move2, pk.Move3, pk.Move4 },
             Math.Min(sav.MaxEV, pk.MaxEV), CanEditEVs(sav, pk), pk.Format >= 5,
-            Name(strings.natures, (int)pk.StatAlignment), History);
+            Name(strings.natures, (int)pk.StatAlignment), History, Forms(sav, pk), AbilitySlot(pk), pk.Ball,
+            Name(strings.balllist, pk.Ball), pk.Format >= 6 && pk is not (PB7 or PA8), pk.Format >= 6, pk.Format >= 3);
+    }
+
+    private static int AbilitySlot(PKM pk) => pk.AbilityNumber switch { 1 => 0, 2 => 1, 4 => 2, _ => -1 };
+
+    private FormOption[] Forms(SaveFile sav, PKM pk)
+    {
+        if (pk.Species == 0) return [];
+        var names = FormConverter.GetFormList(pk.Species, strings.types, strings.forms, sav.Context);
+        var result = new List<FormOption>();
+        for (int form = 0; form < Math.Max(names.Length, pk.Form + 1); form++)
+        {
+            if (form != pk.Form && (!sav.Personal.IsPresentInGame(pk.Species, (byte)form) ||
+                FormInfo.IsBattleOnlyForm(pk.Species, (byte)form, pk.Format) || FormInfo.IsFusedForm(pk.Species, (byte)form, pk.Format))) continue;
+            var pi = sav.Personal.GetFormEntry(pk.Species, (byte)form);
+            int fixedGender = pi.Gender switch { 0 => 0, 254 => 1, 255 => 2, _ => -1 };
+            if (form != pk.Form && fixedGender >= 0 && pk.Gender != fixedGender) continue;
+            var abilities = Enumerable.Range(0, pi.AbilityCount).Where(slot => pi.GetAbilityAtIndex(slot) > 0)
+                .Select(slot => new EditorOption(slot, Name(strings.abilitylist, pi.GetAbilityAtIndex(slot)) + (slot == 2 ? "（隐藏）" : $"（{slot + 1}）"))).ToArray();
+            string name = form < names.Length && !string.IsNullOrWhiteSpace(names[form]) ? names[form] : form == 0 ? "一般形态" : $"形态 {form}";
+            result.Add(new FormOption(form, name, abilities));
+        }
+        return result.ToArray();
     }
 
     private static bool CanEditEVs(SaveFile sav, PKM pk) => sav.Generation >= 3 && pk is not (PB7 or PA8);
@@ -219,6 +243,22 @@ internal sealed class SaveSession
         bool movesChanged = !moves.SequenceEqual(originalMoves);
         bool natureChanged = nature != (int)pk.Nature;
         bool itemChanged = item != pk.HeldItem;
+        int form = request.TryGetProperty("formId", out var formValue) ? formValue.GetInt32() : pk.Form;
+        int abilitySlot = request.TryGetProperty("abilitySlot", out var abilityValue) ? abilityValue.GetInt32() : AbilitySlot(pk);
+        int ball = request.TryGetProperty("ballId", out var ballValue) ? ballValue.GetInt32() : pk.Ball;
+        bool formChanged = form != pk.Form, abilityChanged = abilitySlot != AbilitySlot(pk), ballChanged = ball != pk.Ball;
+        if (formChanged && (pk.Format < 6 || !Forms(sav, pk).Any(x => x.Id == form)))
+            throw new InvalidOperationException("形态不适用于当前游戏/性别，或是战斗/合体形态；前五世代暂为只读。");
+        if (abilityChanged && (pk.Format < 6 || pk is PB7 or PA8))
+            throw new InvalidOperationException("当前格式的特性暂为只读。");
+        if (abilityChanged || formChanged)
+        {
+            var pi = sav.Personal.GetFormEntry(pk.Species, (byte)form);
+            if (abilitySlot < 0 || abilitySlot >= pi.AbilityCount || pi.GetAbilityAtIndex(abilitySlot) == 0)
+                throw new InvalidOperationException("请选择目标形态支持的特性位置。");
+        }
+        if (ballChanged && (pk.Format < 3 || !Catalog(sav).Balls.Any(x => x.Id == ball)))
+            throw new InvalidOperationException("该格式不支持这个球种。");
         if (evs.Length != 6)
             throw new InvalidOperationException("需要 6 项努力值。");
         if (evsChanged && (!CanEditEVs(sav, pk) || evs.Any(x => x < 0 || x > Math.Min(sav.MaxEV, pk.MaxEV)) || evs.Sum() > EffortValues.Max510))
@@ -239,9 +279,16 @@ internal sealed class SaveSession
                 throw new InvalidOperationException("至少保留一个招式；招式不能重复，空位置必须在末尾。");
         }
 
-        bool statsChanged = level != pk.CurrentLevel || !ivs.SequenceEqual(originalIVs) || evsChanged || natureChanged;
-        if (!statsChanged && !movesChanged && !itemChanged && nickname == pk.Nickname && friendship == pk.CurrentFriendship)
+        bool statsChanged = level != pk.CurrentLevel || !ivs.SequenceEqual(originalIVs) || evsChanged || natureChanged || formChanged;
+        if (!statsChanged && !movesChanged && !itemChanged && !abilityChanged && !ballChanged && nickname == pk.Nickname && friendship == pk.CurrentFriendship)
             return Describe(sav, pk, box, slot);
+        if (formChanged) pk.Form = (byte)form;
+        if (abilityChanged || formChanged)
+        {
+            pk.RefreshAbility(abilitySlot);
+            pk.Ability = sav.Personal.GetFormEntry(pk.Species, pk.Form).GetAbilityAtIndex(abilitySlot);
+        }
+        if (ballChanged) pk.Ball = (byte)ball;
         if (nickname != pk.Nickname)
         {
             pk.Nickname = nickname;
@@ -541,9 +588,11 @@ internal record PokemonSummary(int Slot, int Species, int Form, string SpeciesNa
 internal record PokemonDetail(int Box, PokemonSummary Pokemon, string Trainer, uint TrainerId, int Friendship,
     string Nature, string Ability, string Item, int[] Ivs, int[] Evs, string[] Moves, int MaxIV, int MaxNicknameLength,
     bool CanEditIVs, bool Legal, bool Parsed, string Report, int NatureId, int ItemId, int[] MoveIds,
-    int MaxEV, bool CanEditEVs, bool CanEditNature, string StatNature, HistoryState History);
+    int MaxEV, bool CanEditEVs, bool CanEditNature, string StatNature, HistoryState History, FormOption[] Forms,
+    int AbilitySlot, int BallId, string Ball, bool CanEditAbility, bool CanEditForm, bool CanEditBall);
 internal record EditorOption(int Id, string Name);
-internal record EditorCatalog(EditorOption[] Items, EditorOption[] Moves, EditorOption[] Natures);
+internal record FormOption(int Id, string Name, EditorOption[] Abilities);
+internal record EditorCatalog(EditorOption[] Items, EditorOption[] Moves, EditorOption[] Natures, EditorOption[] Balls);
 internal record HistoryState(bool CanUndo, bool CanRedo, bool HasChanges);
 internal record HistoryEntry(SaveFile Save, int Revision);
 internal record HistoryResult(HistoryState History, BoxContents Contents, PokemonDetail? Detail, BoxSummary[] Boxes);

@@ -72,6 +72,24 @@ final class PKHeXMacTests: XCTestCase {
         XCTAssertEqual(model.detail?.pokemon.species, 25)
     }
 
+    @MainActor
+    func testAbilityAndBallEditing() async {
+        let model = AppModel(bridge: CoreBridge(executableURL: executable))
+        await complete(model, action: model.loadDemo)
+        XCTAssertTrue(model.detail?.canEditAbility == true)
+        XCTAssertTrue(model.overview?.catalog.balls.contains(where: { $0.id == 3 }) == true)
+        model.draft?.abilitySlot = 2
+        model.draft?.ballId = 3
+        XCTAssertTrue(model.canApply)
+        await complete(model, action: model.apply)
+        XCTAssertEqual(model.detail?.abilitySlot, 2)
+        XCTAssertEqual(model.detail?.ballId, 3)
+        await complete(model, action: model.undo)
+        XCTAssertEqual(model.detail?.ballId, 4)
+        model.draft?.formId = 255
+        XCTAssertFalse(model.canApply)
+    }
+
     func testAdvancedEditingAndUndoRedo() async throws {
         let bridge = CoreBridge(executableURL: executable)
         let overview = try await bridge.request(BridgeRequest(command: "demo"), as: SaveOverview.self)

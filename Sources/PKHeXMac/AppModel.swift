@@ -139,7 +139,8 @@ final class AppModel: ObservableObject {
         perform {
             let request = BridgeRequest(command: "update", box: detail.box, slot: detail.pokemon.slot,
                 nickname: draft.nickname, level: draft.level, friendship: draft.friendship, ivs: draft.ivs,
-                evs: draft.evs, natureId: draft.natureId, itemId: draft.itemId, moveIds: draft.moveIds)
+                evs: draft.evs, natureId: draft.natureId, itemId: draft.itemId, moveIds: draft.moveIds,
+                formId: draft.formId, abilitySlot: draft.abilitySlot, ballId: draft.ballId)
             let updated = try await self.bridge.request(request, as: PokemonDetail.self)
             self.detail = updated
             self.draft = EditDraft(updated)

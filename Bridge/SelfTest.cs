@@ -114,6 +114,7 @@ internal static class SelfTest
             TestOtherFormats(directory);
             TestEntityFiles(directory, input, original);
             TestRearrange(input, original);
+            TestAppearance(directory, input);
             Console.WriteLine("PASS: parsing, advanced editing, validation, source protection, checksums, EXP/PP, party stats, history, format rules, entity import/export, box names.");
             return 0;
         }
@@ -130,7 +131,8 @@ internal static class SelfTest
     }
 
     private static PokemonDetail Edit(SaveSession session, PokemonDetail detail, string? nickname = null, int? level = null,
-        int[]? ivs = null, int[]? evs = null, int? nature = null, int? item = null, int[]? moves = null)
+        int[]? ivs = null, int[]? evs = null, int? nature = null, int? item = null, int[]? moves = null,
+        int? form = null, int? ability = null, int? ball = null)
     {
         using var json = JsonDocument.Parse(JsonSerializer.Serialize(new
         {
@@ -139,6 +141,7 @@ internal static class SelfTest
             friendship = detail.Friendship, ivs = ivs ?? detail.Ivs,
             evs = evs ?? detail.Evs, natureId = nature ?? detail.NatureId, itemId = item ?? detail.ItemId,
             moveIds = moves ?? detail.MoveIds,
+            formId = form ?? detail.Pokemon.Form, abilitySlot = ability ?? detail.AbilitySlot, ballId = ball ?? detail.BallId,
         }));
         return session.Update(json.RootElement);
     }
@@ -308,6 +311,37 @@ internal static class SelfTest
         using var swap = JsonDocument.Parse("{\"command\":\"swapBoxSlots\",\"box\":0,\"slot\":0,\"targetBox\":0,\"targetSlot\":29}");
         Reject(() => session.Handle(swap.RootElement));
         Check(!session.History.HasChanges, "Locked swap leaves history unchanged");
+    }
+
+    private static void TestAppearance(string directory, string input)
+    {
+        var session = new SaveSession();
+        session.Open(input);
+        var original = session.Detail(0, 0);
+        Reject(() => Edit(session, original, form: 255));
+        Reject(() => Edit(session, original, ability: 99));
+        Reject(() => Edit(session, original, ball: 255));
+        Check(!session.History.HasChanges, "Invalid appearance edits are atomic");
+        var updated = Edit(session, original, ability: 2, ball: 3);
+        Check(updated.AbilitySlot == 2 && updated.BallId == 3, "Ability slot and ball editing");
+        string output = Path.Combine(directory, "appearance.sav");
+        session.Export(output);
+        var pk = SaveUtil.GetSaveFile(output)!.GetBoxSlotAtIndex(0, 0);
+        var before = SaveUtil.GetSaveFile(input)!.GetBoxSlotAtIndex(0, 0);
+        Check(pk.AbilityNumber == 4 && pk.Ability == pk.PersonalInfo.GetAbilityAtIndex(2) && pk.PID == before.PID, "Ability flags consistent, PID unchanged");
+        var fixture = SaveSession.CreateDemo();
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(fixture.Data[^0x1F0..], 0x42454546);
+        var deoxys = new PK6 { Species = 386, Gender = 2, Version = GameVersion.X, Language = 2, Nickname = "Deoxys", Ball = 4 };
+        deoxys.CurrentLevel = 20;
+        deoxys.RefreshAbility(0);
+        fixture.SetBoxSlotAtIndex(deoxys, 0, 0, EntityImportSettings.FromFlags(EntityImportFlags.Checksum));
+        string formInput = Path.Combine(directory, "forms.sav");
+        File.WriteAllBytes(formInput, fixture.Write().ToArray());
+        session.Open(formInput);
+        var detail = session.Detail(0, 0);
+        Check(detail.Forms.Any(x => x.Id == 1), "Game-sensitive form catalog");
+        Check(Edit(session, detail, form: 1).Pokemon.Form == 1, "Form editing");
+        Check(ChangeHistory(session, true).Detail!.Pokemon.Form == 0, "Undo form edit");
     }
 
     private static void TestRearrange(string input, byte[] original)

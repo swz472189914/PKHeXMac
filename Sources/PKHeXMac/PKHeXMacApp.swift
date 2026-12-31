@@ -46,7 +46,7 @@ struct PKHeXMacApp: App {
                 Button("关于 PKHeX for Mac") {
                     NSApp.orderFrontStandardAboutPanel(options: [
                         .applicationName: "PKHeX for Mac · Preview",
-                        .applicationVersion: "0.4.0",
+                        .applicationVersion: "0.5.0",
                         .credits: NSAttributedString(string: "非官方 SwiftUI 客户端\n基于 kwsch/PKHeX · GPL-3.0-or-later\n所有处理均在本机完成")
                     ])
                 }

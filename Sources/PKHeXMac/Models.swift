@@ -75,6 +75,13 @@ struct PokemonDetail: Decodable, Sendable {
     let canEditNature: Bool
     let statNature: String
     let history: HistoryState
+    let forms: [FormOption]
+    let abilitySlot: Int
+    let ballId: Int
+    let ball: String
+    let canEditAbility: Bool
+    let canEditForm: Bool
+    let canEditBall: Bool
 }
 
 struct EditorOption: Decodable, Identifiable, Sendable {
@@ -82,10 +89,17 @@ struct EditorOption: Decodable, Identifiable, Sendable {
     let name: String
 }
 
+struct FormOption: Decodable, Identifiable, Sendable {
+    let id: Int
+    let name: String
+    let abilities: [EditorOption]
+}
+
 struct EditorCatalog: Decodable, Sendable {
     let items: [EditorOption]
     let moves: [EditorOption]
     let natures: [EditorOption]
+    let balls: [EditorOption]
 }
 
 struct HistoryState: Decodable, Sendable {
@@ -111,6 +125,9 @@ struct EditDraft: Equatable {
     var natureId: Int
     var itemId: Int
     var moveIds: [Int]
+    var formId: Int
+    var abilitySlot: Int
+    var ballId: Int
 
     init(_ detail: PokemonDetail) {
         nickname = detail.pokemon.nickname
@@ -121,6 +138,9 @@ struct EditDraft: Equatable {
         natureId = detail.natureId
         itemId = detail.itemId
         moveIds = detail.moveIds
+        formId = detail.pokemon.form
+        abilitySlot = detail.abilitySlot
+        ballId = detail.ballId
     }
 
     func validationError(for detail: PokemonDetail) -> String? {
@@ -145,6 +165,16 @@ struct EditDraft: Equatable {
             return "前四世代性格关联 PID，暂为只读；性格编号应为 0–24。"
         }
         if itemId < 0 { return "道具编号不能为负数。" }
+        if formId != detail.pokemon.form && (!detail.canEditForm || !detail.forms.contains(where: { $0.id == formId })) {
+            return "该形态不适用于当前游戏或性别；前五世代形态暂为只读。"
+        }
+        if abilitySlot != detail.abilitySlot && !detail.canEditAbility { return "该格式的特性暂为只读。" }
+        if abilitySlot != detail.abilitySlot || formId != detail.pokemon.form {
+            if detail.forms.first(where: { $0.id == formId })?.abilities.contains(where: { $0.id == abilitySlot }) != true {
+                return "请选择目标形态支持的特性位置。"
+            }
+        }
+        if ballId != detail.ballId && (!detail.canEditBall || !(1...255).contains(ballId)) { return "球种不适用于当前格式。" }
         if moveIds.count != 4 { return "需要 4 个招式位置。" }
         if moveIds != detail.moveIds {
             let occupied = moveIds.filter { $0 != 0 }
@@ -175,6 +205,9 @@ struct BridgeRequest: Encodable, Sendable {
     var targetBox: Int? = nil
     var targetSlot: Int? = nil
     var confirmSwap: Bool? = nil
+    var formId: Int? = nil
+    var abilitySlot: Int? = nil
+    var ballId: Int? = nil
 }
 
 struct ExportResult: Decodable, Sendable {
