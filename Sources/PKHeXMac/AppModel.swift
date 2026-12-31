@@ -21,6 +21,8 @@ final class AppModel: ObservableObject {
     @Published var showingBatchEditor = false
     @Published var showingTrainerEditor = false
     @Published var showingBoxNameEditor = false
+    @Published var showingInventory = false
+    @Published var inventory: InventoryOverview?
     private let bridge: CoreBridge
     private let safety: SafetyConfiguration?
     private var checkedRecovery = false
@@ -36,7 +38,28 @@ final class AppModel: ObservableObject {
 
     var canUseSafety: Bool { safety != nil && !busy }
     var canEditTrainer: Bool { !busy && !hasDraftChanges && overview?.profile.canEdit == true }
-    var hasPresentedSheet: Bool { showingTrainerEditor || showingBoxNameEditor || showingBatchEditor || showingRearrange || showingRecovery }
+    var hasPresentedSheet: Bool { showingTrainerEditor || showingBoxNameEditor || showingBatchEditor || showingRearrange || showingRecovery || showingInventory }
+    var canOpenSaveEditor: Bool { overview != nil && !busy && !hasDraftChanges }
+
+    func openInventory() {
+        guard canOpenSaveEditor else { return }
+        perform {
+            self.inventory = try await self.bridge.request(BridgeRequest(command: "inventory"), as: InventoryOverview.self)
+            self.showingInventory = true
+        }
+    }
+
+    func updateInventory(pouch: Int, row: Int, item: Int, count: Int, confirmed: Bool) {
+        guard canOpenSaveEditor else { return }
+        perform {
+            let request = BridgeRequest(command: "updateInventory", box: self.selectedBox, slot: self.selectedSlot,
+                itemId: item, confirmed: confirmed, pouchId: pouch, inventorySlot: row, count: count)
+            let result = try await self.bridge.request(request, as: InventoryResult.self)
+            self.installHistoryResult(result.state)
+            self.inventory = result.inventory
+            self.status = "背包修改已应用到内存 · 可撤销，尚未保存"
+        }
+    }
 
     func updateTrainer(_ value: TrainerDraft, confirmedName: Bool, onSuccess: @escaping () -> Void = {}) {
         guard canEditTrainer, let profile = overview?.profile, value.validationError(for: profile) == nil else { return }

@@ -279,6 +279,19 @@ final class PKHeXMacTests: XCTestCase {
         model.showingBoxNameEditor = false
     }
 
+    @MainActor
+    func testInventoryEditingAndUndo() async throws {
+        let model = AppModel(bridge: CoreBridge(executableURL: executable)); await complete(model, action: model.loadDemo)
+        await complete(model, action: model.openInventory)
+        let pouch = try XCTUnwrap(model.inventory?.pouches.first(where: { $0.canEdit && $0.options.contains(where: { $0.maxCount > 1 }) }))
+        let item = try XCTUnwrap(pouch.options.first(where: { $0.maxCount > 1 }))
+        await complete(model) { model.updateInventory(pouch: pouch.id, row: 0, item: item.id, count: 5, confirmed: false) }
+        XCTAssertNil(model.error); XCTAssertTrue(model.hasAppliedChanges)
+        XCTAssertEqual(model.inventory?.pouches.first(where: { $0.id == pouch.id })?.rows[0].count, 5)
+        model.showingInventory = false
+        await complete(model, action: model.undo); XCTAssertFalse(model.hasUnsavedChanges)
+    }
+
     func testMissingHelperReportsActionableError() async {
         let bridge = CoreBridge(executableURL: URL(fileURLWithPath: "/nonexistent/pkhex-helper"))
         do {

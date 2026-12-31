@@ -38,7 +38,7 @@ internal static class Program
     }
 }
 
-internal sealed class SaveSession
+internal sealed partial class SaveSession
 {
     private SaveFile? save;
     private string? source;
@@ -72,6 +72,8 @@ internal sealed class SaveSession
             "update" => Update(request),
             "batchUpdate" => BatchUpdate(request),
             "updateTrainer" => UpdateTrainer(request),
+            "inventory" => Inventory(),
+            "updateInventory" => UpdateInventory(request),
             "undo" => ChangeHistory(true, request),
             "redo" => ChangeHistory(false, request),
             "importEntity" => ImportEntity(request),

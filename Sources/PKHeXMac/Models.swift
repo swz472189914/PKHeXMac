@@ -245,6 +245,9 @@ struct BridgeRequest: Encodable, Sendable {
     var confirmed: Bool? = nil
     var money: Int? = nil
     var confirmTrainerName: Bool? = nil
+    var pouchId: Int? = nil
+    var inventorySlot: Int? = nil
+    var count: Int? = nil
 }
 
 struct ExportResult: Decodable, Sendable {
@@ -258,6 +261,12 @@ struct BatchResult: Decodable, Sendable {
     let changed: Int
     let issues: Int
 }
+
+struct BagOption: Decodable, Identifiable, Sendable { let id: Int; let name: String; let maxCount: Int }
+struct BagRow: Decodable, Identifiable, Sendable { var id: Int { slot }; let slot: Int; let itemId: Int; let name: String; let count: Int }
+struct BagPouch: Decodable, Identifiable, Sendable { let id: Int; let name: String; let canEdit: Bool; let rows: [BagRow]; let options: [BagOption] }
+struct InventoryOverview: Decodable, Sendable { let pouches: [BagPouch] }
+struct InventoryResult: Decodable, Sendable { let state: HistoryResult; let inventory: InventoryOverview }
 
 struct BatchDraft: Equatable {
     var editLevel = false

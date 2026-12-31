@@ -49,6 +49,7 @@ struct ContentView: View {
         .sheet(isPresented: $model.showingRecovery) { RecoveryEditor(model: model) }
         .sheet(isPresented: $model.showingBatchEditor) { BatchEditor(model: model) }
         .sheet(isPresented: $model.showingTrainerEditor) { TrainerEditor(model: model) }
+        .sheet(isPresented: $model.showingInventory) { InventoryEditor(model: model) }
         .alert("操作未完成", isPresented: Binding(get: { model.error != nil && !model.hasPresentedSheet }, set: { if !$0 { model.error = nil } })) {
             Button("好", role: .cancel) { model.error = nil }
         } message: { Text(model.error ?? "") }

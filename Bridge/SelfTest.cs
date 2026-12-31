@@ -118,6 +118,7 @@ internal static class SelfTest
             TestSafety(directory, input, original);
             TestBatch(input, original);
             TestTrainer(input, original);
+            TestInventory(input, original);
             Console.WriteLine("PASS: parsing, editing, atomic batches, trainer profiles, source protection, checksums, EXP/PP, party stats, history, format rules, entity files, box arrangement, private backups and recovery.");
             return 0;
         }
@@ -328,6 +329,30 @@ internal static class SelfTest
         using var swap = JsonDocument.Parse("{\"command\":\"swapBoxSlots\",\"box\":0,\"slot\":0,\"targetBox\":0,\"targetSlot\":29}");
         Reject(() => session.Handle(swap.RootElement));
         Check(!session.History.HasChanges, "Locked swap leaves history unchanged");
+    }
+
+    private static void TestInventory(string input, byte[] original)
+    {
+        var session = new SaveSession(); session.Open(input);
+        var pouch = session.Inventory().Pouches.First(p => p.CanEdit && p.Options.Any(x => x.MaxCount > 1));
+        var item = pouch.Options.First(x => x.MaxCount > 1);
+        InventoryResult Update(int row, int id, int count, bool confirmed = false)
+        {
+            using var json = JsonDocument.Parse(JsonSerializer.Serialize(new { box = 0, slot = 0, pouchId = pouch.Id, inventorySlot = row, itemId = id, count, confirmed }));
+            return session.UpdateInventory(json.RootElement);
+        }
+        Reject(() => Update(0, item.Id, item.MaxCount + 1));
+        var result = Update(0, item.Id, 5);
+        Check(result.Inventory.Pouches.First(p => p.Id == pouch.Id).Rows[0].Count == 5, "Inventory updates item quantity");
+        Reject(() => Update(1, item.Id, 1));
+        Reject(() => Update(0, 0, 0));
+        ChangeHistory(session, true); Check(!session.History.HasChanges, "Inventory undo restores original");
+        ChangeHistory(session, false);
+        string output = Path.Combine(Path.GetDirectoryName(input)!, "inventory.sav"); session.Export(output);
+        var sav = SaveUtil.GetSaveFile(output)!;
+        Check(sav.Inventory.GetPouch((InventoryType)pouch.Id).Items[0].Count == 5 && sav.ChecksumsValid, "Inventory round trip");
+        Check(File.ReadAllBytes(input).SequenceEqual(original), "Inventory preserves original file");
+        Check(Update(0, 0, 0, true).Inventory.Pouches.First(p => p.Id == pouch.Id).Rows[0].ItemId == 0, "Confirmed inventory removal");
     }
 
     private static HistoryResult Trainer(SaveSession session, string name, long money, bool confirmName = false)
