@@ -9,7 +9,7 @@ final class AppModel: ObservableObject {
     @Published var draft: EditDraft?
     @Published var selectedBox = 0
     @Published var selectedSlot: Int?
-    @Published var search = ""
+    @Published var search = "" { didSet { if search != oldValue { selectedBatchSlots.removeAll() } } }
     @Published var busy = false
     @Published var history: HistoryState = .empty
     @Published var status = "就绪 · 所有处理均在本机完成"
@@ -17,6 +17,8 @@ final class AppModel: ObservableObject {
     @Published var showingRearrange = false
     @Published var showingRecovery = false
     @Published var recoveryRecords: [RecoveryInfo] = []
+    @Published var selectedBatchSlots: Set<Int> = []
+    @Published var showingBatchEditor = false
     private let bridge: CoreBridge
     private let safety: SafetyConfiguration?
     private var checkedRecovery = false
@@ -31,6 +33,33 @@ final class AppModel: ObservableObject {
     }
 
     var canUseSafety: Bool { safety != nil && !busy }
+    var canSelectBatch: Bool { !busy && !hasDraftChanges && selectedBox >= 0 }
+    var canBatchEdit: Bool { canSelectBatch && !selectedBatchSlots.isEmpty }
+
+    func toggleBatchSlot(_ pokemon: PokemonSummary) {
+        guard canSelectBatch, pokemon.occupied, pokemon.dataValid, !pokemon.locked else { return }
+        if selectedBatchSlots.contains(pokemon.slot) { selectedBatchSlots.remove(pokemon.slot) }
+        else { selectedBatchSlots.insert(pokemon.slot) }
+    }
+
+    func selectVisibleBatchSlots() {
+        guard canSelectBatch else { return }
+        selectedBatchSlots = Set(visibleSlots.filter { $0.occupied && $0.dataValid && !$0.locked }.map(\.slot))
+    }
+
+    func applyBatch(_ value: BatchDraft, confirmed: Bool, onSuccess: @escaping () -> Void = {}) {
+        guard canBatchEdit, confirmed, value.validationError(generation: overview?.generation ?? 0) == nil else { return }
+        let slots = selectedBatchSlots.sorted()
+        perform {
+            let request = BridgeRequest(command: "batchUpdate", box: self.selectedBox, slot: self.selectedSlot,
+                level: value.editLevel ? value.level : nil, friendship: value.editFriendship ? value.friendship : nil,
+                ivs: value.editIVs ? value.ivs : nil, evs: value.editEVs ? value.evs : nil, slots: slots, confirmed: confirmed)
+            let result = try await self.bridge.request(request, as: BatchResult.self)
+            self.installHistoryResult(result.state)
+            self.status = "批量更新 \(result.changed) 只 · \(result.issues) 只需检查合法性 · 可一次撤销"
+            onSuccess()
+        }
+    }
 
     var hasDraftChanges: Bool {
         guard let detail, let draft else { return false }
@@ -101,6 +130,7 @@ final class AppModel: ObservableObject {
     }
 
     private func install(_ value: SaveOverview) {
+        selectedBatchSlots.removeAll()
         overview = value
         selectedBox = value.boxes.isEmpty ? -1 : value.currentBox
         contents = nil
@@ -116,6 +146,7 @@ final class AppModel: ObservableObject {
         perform {
             let contents = try await self.bridge.request(BridgeRequest(command: "box", box: box), as: BoxContents.self)
             self.selectedBox = box
+            self.selectedBatchSlots.removeAll()
             self.contents = contents
             self.detail = nil
             self.draft = nil
@@ -161,6 +192,7 @@ final class AppModel: ObservableObject {
                 self.contents?.slots[index] = updated.pokemon
             }
             self.history = updated.history
+            self.selectedBatchSlots.removeAll()
             self.status = "修改已应用到内存 · 尚未写入文件"
         }
     }
@@ -183,6 +215,7 @@ final class AppModel: ObservableObject {
     }
 
     private func installHistoryResult(_ result: HistoryResult) {
+        selectedBatchSlots.removeAll()
         selectedBox = result.contents.box
         selectedSlot = result.detail?.pokemon.slot
         contents = result.contents

@@ -70,6 +70,7 @@ internal sealed class SaveSession
             "box" => Box(request.GetProperty("box").GetInt32()),
             "detail" => Detail(request.GetProperty("box").GetInt32(), request.GetProperty("slot").GetInt32()),
             "update" => Update(request),
+            "batchUpdate" => BatchUpdate(request),
             "undo" => ChangeHistory(true, request),
             "redo" => ChangeHistory(false, request),
             "importEntity" => ImportEntity(request),
@@ -232,6 +233,19 @@ internal sealed class SaveSession
         var sav = RequireSave();
         int box = request.GetProperty("box").GetInt32();
         int slot = request.GetProperty("slot").GetInt32();
+        var pk = EditEntity(sav, box, slot, request, out bool changed);
+        if (!changed) return Describe(sav, pk, box, slot);
+        var staged = sav.Clone();
+        var settings = EntityImportSettings.FromFlags(EntityImportFlags.Checksum);
+        if (box == -1) staged.SetPartySlotAtIndex(pk, slot, settings);
+        else staged.SetBoxSlotAtIndex(pk, box, slot, settings);
+        var result = Describe(staged, GetEntity(staged, box, slot), box, slot);
+        CommitEdit(staged);
+        return result with { History = History };
+    }
+
+    private PKM EditEntity(SaveFile sav, int box, int slot, JsonElement request, out bool changed)
+    {
         ValidateSlot(sav, box, slot);
         var pk = GetEntity(sav, box, slot);
         if (pk.Species == 0 || !pk.Valid)
@@ -239,17 +253,19 @@ internal sealed class SaveSession
         if (box >= 0 && sav.IsBoxSlotLocked(box, slot))
             throw new InvalidOperationException("该位置已被游戏锁定，不能编辑。");
 
-        string nickname = request.GetProperty("nickname").GetString() ?? "";
-        int level = request.GetProperty("level").GetInt32();
-        int friendship = request.GetProperty("friendship").GetInt32();
-        int[] ivs = request.GetProperty("ivs").EnumerateArray().Select(x => x.GetInt32()).ToArray();
-        if (string.IsNullOrWhiteSpace(nickname) || nickname.Length > sav.MaxStringLengthNickname || nickname.Any(char.IsControl))
+        string nickname = request.TryGetProperty("nickname", out var nicknameValue) ? nicknameValue.GetString() ?? "" : pk.Nickname;
+        int level = request.TryGetProperty("level", out var levelValue) ? levelValue.GetInt32() : pk.CurrentLevel;
+        int friendship = request.TryGetProperty("friendship", out var friendshipValue) ? friendshipValue.GetInt32() : pk.CurrentFriendship;
+        int[] originalIVs = { pk.IV_HP, pk.IV_ATK, pk.IV_DEF, pk.IV_SPA, pk.IV_SPD, pk.IV_SPE };
+        int[] ivs = ReadArray(request, "ivs", originalIVs);
+        if (request.TryGetProperty("nickname", out _) && (string.IsNullOrWhiteSpace(nickname) || nickname.Length > sav.MaxStringLengthNickname || nickname.Any(char.IsControl)))
             throw new InvalidOperationException($"昵称不能为空，最多 {sav.MaxStringLengthNickname} 个 UTF-16 字符，且不能包含控制字符。");
         if (level is < 1 or > 100 || friendship is < 0 or > 255)
             throw new InvalidOperationException("等级应为 1–100，亲密度应为 0–255。");
+        if (pk.Format == 1 && friendship != pk.CurrentFriendship)
+            throw new InvalidOperationException("第一世代没有可编辑的亲密度字段。");
         if (ivs.Length != 6 || ivs.Any(x => x < 0 || x > sav.MaxIV))
             throw new InvalidOperationException($"需要 6 项个体值，每项为 0–{sav.MaxIV}。");
-        int[] originalIVs = { pk.IV_HP, pk.IV_ATK, pk.IV_DEF, pk.IV_SPA, pk.IV_SPD, pk.IV_SPE };
         if (sav.Generation < 3 && !ivs.SequenceEqual(originalIVs))
             throw new InvalidOperationException("第一、二世代的个体值暂不支持编辑。");
 
@@ -300,8 +316,8 @@ internal sealed class SaveSession
         }
 
         bool statsChanged = level != pk.CurrentLevel || !ivs.SequenceEqual(originalIVs) || evsChanged || natureChanged || formChanged;
-        if (!statsChanged && !movesChanged && !itemChanged && !abilityChanged && !ballChanged && nickname == pk.Nickname && friendship == pk.CurrentFriendship)
-            return Describe(sav, pk, box, slot);
+        changed = statsChanged || movesChanged || itemChanged || abilityChanged || ballChanged || nickname != pk.Nickname || friendship != pk.CurrentFriendship;
+        if (!changed) return pk;
         if (formChanged) pk.Form = (byte)form;
         if (abilityChanged || formChanged)
         {
@@ -361,14 +377,41 @@ internal sealed class SaveSession
             pk.Stat_HPCurrent = Math.Min(hp, pk.Stat_HPMax);
             pk.Stat_Level = pk.CurrentLevel;
         }
-        // Stage on a clone: a failed write/report must not leave a half-applied edit.
+        return pk;
+    }
+
+    internal BatchResult BatchUpdate(JsonElement request)
+    {
+        var sav = RequireSave();
+        int box = request.GetProperty("box").GetInt32();
+        ValidateBox(sav, box);
+        if (box < 0) throw new InvalidOperationException("批量编辑目前仅支持盒子。");
+        int? focus = request.TryGetProperty("slot", out var focusValue) ? focusValue.GetInt32() : null;
+        if (focus.HasValue) ValidateSlot(sav, box, focus.Value);
+        int[] slots = request.GetProperty("slots").EnumerateArray().Select(x => x.GetInt32()).ToArray();
+        if (slots.Length == 0 || slots.Length > sav.BoxSlotCount || slots.Distinct().Count() != slots.Length)
+            throw new InvalidOperationException("请选择当前盒子中不重复的位置。");
+        string[] allowed = ["command", "box", "slot", "slots", "confirmed", "level", "friendship", "ivs", "evs"];
+        if (request.EnumerateObject().Any(x => !allowed.Contains(x.Name)) || !new[] { "level", "friendship", "ivs", "evs" }.Any(x => request.TryGetProperty(x, out _)))
+            throw new InvalidOperationException("批量编辑只支持等级、亲密度、个体值和努力值，至少选择一项。");
+        if (!(request.TryGetProperty("confirmed", out var confirm) && confirm.GetBoolean()))
+            throw new InvalidOperationException("请明确确认覆盖所选宝可梦的指定字段。");
         var staged = sav.Clone();
-        var settings = EntityImportSettings.FromFlags(EntityImportFlags.Checksum);
-        if (box == -1) staged.SetPartySlotAtIndex(pk, slot, settings);
-        else staged.SetBoxSlotAtIndex(pk, box, slot, settings);
-        var result = Describe(staged, GetEntity(staged, box, slot), box, slot);
-        CommitEdit(staged);
-        return result with { History = History };
+        int count = 0, issues = 0;
+        foreach (int slot in slots)
+        {
+            var pk = EditEntity(staged, box, slot, request, out bool changed);
+            if (changed)
+            {
+                staged.SetBoxSlotAtIndex(pk, box, slot, EntityImportSettings.FromFlags(EntityImportFlags.Checksum));
+                count++;
+            }
+            if (!new LegalityAnalysis(pk, staged.Personal, StorageSlotType.Box).Valid) issues++;
+        }
+        var result = Snapshot(staged, box, focus);
+        if (count > 0) CommitEdit(staged);
+        result = result with { History = History, Detail = result.Detail is null ? null : result.Detail with { History = History } };
+        return new BatchResult(result, count, issues);
     }
 
     private void CommitEdit(SaveFile staged)
@@ -665,3 +708,4 @@ internal record HistoryState(bool CanUndo, bool CanRedo, bool HasChanges, string
 internal record HistoryEntry(SaveFile Save, int Revision);
 internal record HistoryResult(HistoryState History, BoxContents Contents, PokemonDetail? Detail, BoxSummary[] Boxes);
 internal record ExportResult(string Path, int Bytes, HistoryState History);
+internal record BatchResult(HistoryResult State, int Changed, int Issues);

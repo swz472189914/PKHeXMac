@@ -90,7 +90,7 @@ struct InspectorView: View {
             LabeledContent("亲密度") {
                 Stepper(value: draftBinding(\.friendship, fallback: detail.friendship), in: 0...255) {
                     Text("\(model.draft?.friendship ?? detail.friendship)").monospacedDigit().frame(width: 32, alignment: .trailing)
-                }.frame(width: 110)
+                }.frame(width: 110).disabled(model.overview?.generation == 1)
             }
             LabeledContent("原始性格") {
                 OptionPicker(title: "选择性格", options: model.overview?.catalog.natures ?? [],
@@ -228,7 +228,7 @@ struct InspectorView: View {
     }
 }
 
-private struct StatValueEditor: View {
+struct StatValueEditor: View {
     let title: String
     @Binding var value: Int
     let maximum: Int

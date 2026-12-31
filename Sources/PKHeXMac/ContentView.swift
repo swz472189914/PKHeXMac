@@ -48,7 +48,8 @@ struct ContentView: View {
         .sheet(isPresented: $showingBoxNameEditor) { BoxNameEditor(model: model) }
         .sheet(isPresented: $model.showingRearrange) { BoxSlotEditor(model: model) }
         .sheet(isPresented: $model.showingRecovery) { RecoveryEditor(model: model) }
-        .alert("操作未完成", isPresented: Binding(get: { model.error != nil && !showingBoxNameEditor && !model.showingRearrange && !model.showingRecovery }, set: { if !$0 { model.error = nil } })) {
+        .sheet(isPresented: $model.showingBatchEditor) { BatchEditor(model: model) }
+        .alert("操作未完成", isPresented: Binding(get: { model.error != nil && !showingBoxNameEditor && !model.showingRearrange && !model.showingRecovery && !model.showingBatchEditor }, set: { if !$0 { model.error = nil } })) {
             Button("好", role: .cancel) { model.error = nil }
         } message: { Text(model.error ?? "") }
     }
@@ -169,6 +170,15 @@ struct ContentView: View {
                     }
                 }.font(.system(size: 12)).padding(10)
                     .background(Theme.sidebar, in: RoundedRectangle(cornerRadius: 8))
+                if model.selectedBox >= 0 {
+                    HStack {
+                        Button("选中可见", action: model.selectVisibleBatchSlots).disabled(!model.canSelectBatch)
+                        Button("清空") { model.selectedBatchSlots.removeAll() }.disabled(model.busy || model.selectedBatchSlots.isEmpty)
+                        Text("已选 \(model.selectedBatchSlots.count) 只").foregroundStyle(.secondary)
+                        Spacer()
+                        Button("批量编辑…") { model.showingBatchEditor = true }.disabled(!model.canBatchEdit)
+                    }.font(.system(size: 11))
+                }
                 if overview.isDemo {
                     notice("演示模式：可体验编辑，不能导出或用于游戏。", icon: "sparkles", color: Theme.accent)
                 } else if !overview.checksumsValid {
@@ -184,9 +194,11 @@ struct ContentView: View {
                 } else {
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 6), spacing: 12) {
                         ForEach(model.visibleSlots) { pokemon in
-                            PokemonCell(pokemon: pokemon, selected: model.selectedSlot == pokemon.slot) {
-                                model.selectSlot(pokemon.slot)
-                            }.disabled(model.busy)
+                            PokemonCell(pokemon: pokemon, selected: model.selectedSlot == pokemon.slot,
+                                batchSelected: model.selectedBatchSlots.contains(pokemon.slot),
+                                canBatchSelect: model.canSelectBatch && pokemon.occupied && pokemon.dataValid && !pokemon.locked,
+                                toggleBatch: { model.toggleBatchSlot(pokemon) }, action: { model.selectSlot(pokemon.slot) })
+                                .disabled(model.busy)
                         }
                     }.padding(24)
                 }
@@ -224,6 +236,9 @@ struct ContentView: View {
 struct PokemonCell: View {
     let pokemon: PokemonSummary
     let selected: Bool
+    let batchSelected: Bool
+    let canBatchSelect: Bool
+    let toggleBatch: () -> Void
     let action: () -> Void
     @State private var hovered = false
 
@@ -255,6 +270,16 @@ struct PokemonCell: View {
             .contentShape(RoundedRectangle(cornerRadius: 10))
         }
         .buttonStyle(.plain).onHover { hovered = $0 }
+        .overlay(alignment: .bottomTrailing) {
+            if canBatchSelect || batchSelected {
+                Button(action: toggleBatch) {
+                    Image(systemName: batchSelected ? "checkmark.circle.fill" : "circle")
+                        .foregroundStyle(batchSelected ? Theme.accent : .secondary)
+                        .background(Theme.card, in: Circle())
+                }.buttonStyle(.plain).padding(6).disabled(!canBatchSelect)
+                    .accessibilityLabel(batchSelected ? "取消批量选择\(pokemon.speciesName)" : "批量选择\(pokemon.speciesName)")
+            }
+        }
         .accessibilityLabel("位置 \(pokemon.slot + 1)，\(pokemon.speciesName)" + (pokemon.occupied ? "，等级 \(pokemon.level)" : ""))
         .help(pokemon.occupied ? "\(pokemon.nickname) · #\(pokemon.species)" : "空位置 · 支持的格式可导入宝可梦文件")
     }

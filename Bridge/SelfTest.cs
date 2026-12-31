@@ -116,6 +116,7 @@ internal static class SelfTest
             TestRearrange(input, original);
             TestAppearance(directory, input);
             TestSafety(directory, input, original);
+            TestBatch(input, original);
             Console.WriteLine("PASS: parsing, editing, source protection, checksums, EXP/PP, party stats, history, format rules, entity files, box arrangement, private backups and recovery.");
             return 0;
         }
@@ -314,6 +315,44 @@ internal static class SelfTest
         Check(!session.History.HasChanges, "Locked swap leaves history unchanged");
     }
 
+    private static BatchResult Batch(SaveSession session, int[] slots, int? level = null, int[]? evs = null, bool confirmed = true)
+    {
+        var request = new Dictionary<string, object> { ["command"] = "batchUpdate", ["box"] = 0, ["slot"] = 0, ["slots"] = slots, ["confirmed"] = confirmed };
+        if (level.HasValue) request["level"] = level.Value;
+        if (evs != null) request["evs"] = evs;
+        using var json = JsonDocument.Parse(JsonSerializer.Serialize(request));
+        return (BatchResult)session.Handle(json.RootElement);
+    }
+
+    private static void TestBatch(string input, byte[] original)
+    {
+        var session = new SaveSession();
+        session.Open(input);
+        int firstLevel = session.Detail(0, 0).Pokemon.Level;
+        int secondLevel = session.Detail(0, 1).Pokemon.Level;
+        Reject(() => Batch(session, [0, 1], level: 50, confirmed: false));
+        Reject(() => Batch(session, [0, 0], level: 50));
+        Reject(() => Batch(session, [0, 29], level: 50));
+        Reject(() => Batch(session, [0, 1], level: 101));
+        Reject(() => Batch(session, [0, 1], evs: [252, 252, 252, 0, 0, 0]));
+        Reject(() => Batch(session, [0]));
+        Check(!session.History.HasChanges && session.Detail(0, 0).Pokemon.Level == firstLevel, "Failed batches are atomic");
+        var noOp = Batch(session, [0], level: firstLevel);
+        Check(noOp.Changed == 0 && !session.History.HasChanges, "No-op batch does not dirty save");
+        var result = Batch(session, [0, 1], level: 50);
+        Check(result.Changed == 2 && result.Issues <= 2 && session.Detail(0, 1).Pokemon.Level == 50, "Batch applies every selected entity");
+        var undo = ChangeHistory(session, true);
+        Check(!undo.History.CanUndo && !undo.History.HasChanges && session.Detail(0, 1).Pokemon.Level == secondLevel, "Whole batch is one undo step");
+        ChangeHistory(session, false);
+        string output = Path.Combine(Path.GetDirectoryName(input)!, "batch.sav");
+        session.Export(output);
+        var actual = SaveUtil.GetSaveFile(output)!;
+        var expected = SaveUtil.GetSaveFile(input)!;
+        Check(actual.GetBoxSlotAtIndex(0, 2).Data.SequenceEqual(expected.GetBoxSlotAtIndex(0, 2).Data), "Unselected entity untouched");
+        Check(actual.GetBoxSlotAtIndex(0, 0).Move1_PP == expected.GetBoxSlotAtIndex(0, 0).Move1_PP, "Unselected fields preserved");
+        Check(actual.ChecksumsValid && File.ReadAllBytes(input).SequenceEqual(original), "Batch export preserves source and checksums");
+    }
+
     private static void TestSafety(string directory, string input, byte[] original)
     {
         string root = Path.Combine(directory, "safety");
@@ -369,6 +408,8 @@ internal static class SelfTest
         File.WriteAllText(Path.Combine(failedRoot, "Recovery"), "blocked");
         Reject(() => Edit(failingEdit, failingEdit.Detail(0, 0), nickname: "NotApplied"));
         Check(!failingEdit.History.HasChanges && failingEdit.Detail(0, 0).Pokemon.Nickname != "NotApplied", "Checkpoint failure aborts edit atomically");
+        Reject(() => Batch(failingEdit, [0, 1], level: 50));
+        Check(!failingEdit.History.HasChanges && failingEdit.Detail(0, 1).Pokemon.Level != 50, "Checkpoint failure aborts whole batch");
     }
 
     private static void TestAppearance(string directory, string input)

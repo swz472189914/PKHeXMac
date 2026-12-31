@@ -219,6 +219,38 @@ final class PKHeXMacTests: XCTestCase {
         } catch { XCTAssertFalse(error.localizedDescription.isEmpty) }
     }
 
+    @MainActor
+    func testBatchSelectionAndAtomicUndo() async {
+        let model = AppModel(bridge: CoreBridge(executableURL: executable))
+        await complete(model, action: model.loadDemo)
+        model.selectVisibleBatchSlots()
+        XCTAssertEqual(model.selectedBatchSlots.count, 12)
+        model.search = "25"
+        XCTAssertTrue(model.selectedBatchSlots.isEmpty)
+        model.selectVisibleBatchSlots()
+        XCTAssertEqual(model.selectedBatchSlots, [0])
+        model.search = ""
+        model.selectedBatchSlots = [0, 1]
+        var value = BatchDraft()
+        value.editLevel = true
+        value.level = 50
+        XCTAssertNil(value.validationError(generation: 6))
+        await complete(model) { model.applyBatch(value, confirmed: true) }
+        XCTAssertNil(model.error)
+        XCTAssertEqual(model.contents?.slots[0].level, 50)
+        XCTAssertEqual(model.contents?.slots[1].level, 50)
+        XCTAssertTrue(model.selectedBatchSlots.isEmpty)
+        await complete(model, action: model.undo)
+        XCTAssertFalse(model.hasUnsavedChanges)
+        XCTAssertEqual(model.contents?.slots[0].level, 15)
+        XCTAssertEqual(model.contents?.slots[1].level, 18)
+        model.selectedBatchSlots = [0]
+        await complete(model) { model.selectBox(1) }
+        XCTAssertTrue(model.selectedBatchSlots.isEmpty)
+        value.level = 101
+        XCTAssertNotNil(value.validationError(generation: 6))
+    }
+
     func testMissingHelperReportsActionableError() async {
         let bridge = CoreBridge(executableURL: URL(fileURLWithPath: "/nonexistent/pkhex-helper"))
         do {

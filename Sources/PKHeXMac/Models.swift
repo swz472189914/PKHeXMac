@@ -216,12 +216,46 @@ struct BridgeRequest: Encodable, Sendable {
     var abilitySlot: Int? = nil
     var ballId: Int? = nil
     var recoveryId: String? = nil
+    var slots: [Int]? = nil
+    var confirmed: Bool? = nil
 }
 
 struct ExportResult: Decodable, Sendable {
     let path: String
     let bytes: Int
     let history: HistoryState
+}
+
+struct BatchResult: Decodable, Sendable {
+    let state: HistoryResult
+    let changed: Int
+    let issues: Int
+}
+
+struct BatchDraft: Equatable {
+    var editLevel = false
+    var level = 50
+    var editFriendship = false
+    var friendship = 255
+    var editIVs = false
+    var ivs = Array(repeating: 31, count: 6)
+    var editEVs = false
+    var evs = Array(repeating: 0, count: 6)
+
+    var hasFields: Bool { editLevel || editFriendship || editIVs || editEVs }
+    func validationError(generation: Int) -> String? {
+        if !hasFields { return "至少选择一个要覆盖的字段。" }
+        if editLevel && !(1...100).contains(level) { return "等级应为 1–100。" }
+        if editFriendship && (generation == 1 || !(0...255).contains(friendship)) { return "亲密度应为 0–255，第一世代没有该字段。" }
+        if editIVs && (generation < 3 || ivs.count != 6 || ivs.contains(where: { !(0...31).contains($0) })) { return "个体值需为 0–31，第一、二世代暂不支持。" }
+        if editEVs {
+            let maximum = generation >= 6 ? 252 : 255
+            if generation < 3 || evs.count != 6 || evs.contains(where: { !(0...maximum).contains($0) }) || evs.reduce(0, +) > 510 {
+                return "努力值单项最多 \(maximum)，总和最多 510；第一、二世代暂不支持。"
+            }
+        }
+        return nil
+    }
 }
 
 struct BridgeResponse<T: Decodable>: Decodable {
