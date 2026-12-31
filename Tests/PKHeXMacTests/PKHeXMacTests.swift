@@ -301,6 +301,14 @@ final class PKHeXMacTests: XCTestCase {
         model.showingDex = false; await complete(model, action: model.undo); XCTAssertFalse(model.hasUnsavedChanges)
     }
 
+    @MainActor
+    func testPartyTransferAndUndo() async {
+        let model = AppModel(bridge: CoreBridge(executableURL: executable)); await complete(model, action: model.loadDemo)
+        await complete(model) { model.rearrange(toBox: -1, slot: 3, confirmed: false) }
+        XCTAssertNil(model.error); XCTAssertEqual(model.selectedBox, -1); XCTAssertEqual(model.overview?.partyCount, 4)
+        await complete(model, action: model.undo); XCTAssertEqual(model.overview?.partyCount, 3); XCTAssertFalse(model.hasUnsavedChanges)
+    }
+
     func testMissingHelperReportsActionableError() async {
         let bridge = CoreBridge(executableURL: URL(fileURLWithPath: "/nonexistent/pkhex-helper"))
         do {

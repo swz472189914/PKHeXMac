@@ -132,7 +132,7 @@ internal sealed partial class SaveSession
             sav.PlayTimeString, sav.ChecksumsValid, isDemo, boxes, sav.HasParty ? sav.PartyCount : 0,
             sav.BoxSlotCount, Math.Clamp(sav.CurrentBox, 0, Math.Max(0, boxes.Length - 1)),
             Catalog(sav), new HistoryState(false, false, false), sav is IBoxDetailName,
-            sav.Generation >= 3, sav.BlankPKM.Extension, Profile(sav));
+            sav.Generation >= 3, sav.BlankPKM.Extension, Profile(sav), sav is SAV3E or SAV6XY or SAV8BS);
     }
 
     private static TrainerProfile Profile(SaveFile sav) => new(sav.OT, sav.DisplayTID, sav.Money, sav.MaxMoney,
@@ -456,6 +456,8 @@ internal sealed partial class SaveSession
         if (from.Count == 0)
             throw new InvalidOperationException(backwards ? "没有可撤销的修改。" : "没有可重做的修改。");
         var entry = from[^1];
+        if (box == -1 && slot.HasValue && slot.Value >= entry.Save.PartyCount)
+            slot = entry.Save.PartyCount > 0 ? 0 : null;
         var contents = Box(entry.Save, box);
         var detail = slot.HasValue ? Describe(entry.Save, GetEntity(entry.Save, box, slot.Value), box, slot.Value) : null;
         var boxes = BoxSummaries(entry.Save);
@@ -464,7 +466,7 @@ internal sealed partial class SaveSession
         from.RemoveAt(from.Count - 1);
         save = entry.Save;
         revision = entry.Revision;
-        return new HistoryResult(History, contents, detail is null ? null : detail with { History = History }, boxes, Profile(entry.Save));
+        return new HistoryResult(History, contents, detail is null ? null : detail with { History = History }, boxes, Profile(entry.Save), entry.Save.PartyCount);
     }
 
     internal HistoryResult ImportEntity(JsonElement request)
@@ -528,7 +530,7 @@ internal sealed partial class SaveSession
     }
 
     private HistoryResult Snapshot(SaveFile sav, int box, int? slot) => new(History, Box(sav, box),
-        slot.HasValue ? Describe(sav, GetEntity(sav, box, slot.Value), box, slot.Value) : null, BoxSummaries(sav), Profile(sav));
+        slot.HasValue ? Describe(sav, GetEntity(sav, box, slot.Value), box, slot.Value) : null, BoxSummaries(sav), Profile(sav), sav.PartyCount);
 
     internal HistoryResult UpdateTrainer(JsonElement request)
     {
@@ -567,6 +569,7 @@ internal sealed partial class SaveSession
         var sav = RequireSave();
         int box = request.GetProperty("box").GetInt32(), slot = request.GetProperty("slot").GetInt32();
         int targetBox = request.GetProperty("targetBox").GetInt32(), targetSlot = request.GetProperty("targetSlot").GetInt32();
+        if (box < 0 || targetBox < 0) return TransferParty(sav, box, slot, targetBox, targetSlot, request);
         ValidateSlot(sav, box, slot);
         ValidateSlot(sav, targetBox, targetSlot);
         if (box < 0 || targetBox < 0)
@@ -733,7 +736,7 @@ internal sealed partial class SaveSession
 internal record BoxSummary(int Id, string Name, int Count);
 internal record SaveOverview(string FileName, string Game, int Generation, string Trainer, uint TrainerId,
     string PlayTime, bool ChecksumsValid, bool IsDemo, BoxSummary[] Boxes, int PartyCount, int BoxSlotCount, int CurrentBox,
-    EditorCatalog Catalog, HistoryState History, bool CanRenameBoxes, bool CanUseEntityFiles, string EntityExtension, TrainerProfile Profile);
+    EditorCatalog Catalog, HistoryState History, bool CanRenameBoxes, bool CanUseEntityFiles, string EntityExtension, TrainerProfile Profile, bool CanTransferParty);
 internal record BoxContents(int Box, PokemonSummary[] Slots);
 internal record PokemonSummary(int Slot, int Species, int Form, string SpeciesName, string Nickname, int Level,
     bool IsShiny, bool IsEgg, bool DataValid, bool Locked, int Type1, int Type2, bool ImportProtected);
@@ -748,6 +751,6 @@ internal record EditorCatalog(EditorOption[] Items, EditorOption[] Moves, Editor
 internal record HistoryState(bool CanUndo, bool CanRedo, bool HasChanges, string? SafetyWarning = null);
 internal record HistoryEntry(SaveFile Save, int Revision);
 internal record TrainerProfile(string Name, uint TrainerId, uint Money, int MaxMoney, int MaxNameLength, bool CanEdit);
-internal record HistoryResult(HistoryState History, BoxContents Contents, PokemonDetail? Detail, BoxSummary[] Boxes, TrainerProfile Profile);
+internal record HistoryResult(HistoryState History, BoxContents Contents, PokemonDetail? Detail, BoxSummary[] Boxes, TrainerProfile Profile, int PartyCount);
 internal record ExportResult(string Path, int Bytes, HistoryState History);
 internal record BatchResult(HistoryResult State, int Changed, int Issues);

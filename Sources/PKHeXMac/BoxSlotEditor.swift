@@ -15,10 +15,11 @@ struct BoxSlotEditor: View {
     }
 
     private var target: PokemonSummary? { contents?.slots.first(where: { $0.slot == targetSlot }) }
+    private var appendParty: Bool { targetBox == -1 && targetSlot == model.overview?.partyCount && model.selectedBox >= 0 && targetSlot < 6 }
     private var ready: Bool {
-        contents?.box == targetBox && target?.locked == false && !model.busy &&
+        contents?.box == targetBox && (target?.locked == false || appendParty) && !model.busy &&
             (targetBox != model.selectedBox || targetSlot != model.selectedSlot) &&
-            (target?.occupied == false || confirmed)
+            (target?.occupied == false || appendParty || confirmed)
     }
 
     var body: some View {
@@ -27,16 +28,20 @@ struct BoxSlotEditor: View {
             Text("来源：\(model.boxName) · 位置 \((model.selectedSlot ?? 0) + 1) · \(model.detail?.pokemon.speciesName ?? "")")
                 .font(.system(size: 11)).foregroundStyle(.secondary)
             Picker("目标盒子", selection: $targetBox) {
+                if model.overview?.canTransferParty == true { Text("我的队伍").tag(-1) }
                 ForEach(model.overview?.boxes ?? []) { Text($0.name).tag($0.id) }
             }
             if contents?.box == targetBox {
                 Picker("目标位置", selection: $targetSlot) {
                     ForEach(contents?.slots ?? []) { Text("\($0.slot + 1) · \($0.speciesName)" + ($0.locked ? "（锁定）" : "")).tag($0.slot) }
+                    if targetBox == -1, model.selectedBox >= 0, let count = model.overview?.partyCount, count < 6 {
+                        Text("\(count + 1) · 新增队员").tag(count)
+                    }
                 }
                 if target?.occupied == true {
                     Toggle("确认与目标宝可梦交换位置（不会删除）", isOn: $confirmed).font(.system(size: 11))
                 } else {
-                    Text("空位：移动后来源变为空位。保留原始数据，可撤销。")
+                    Text("空位：移动后来源变为空位。队伍入盒/入队按游戏规则调整状态，可撤销。")
                         .font(.system(size: 11)).foregroundStyle(.secondary)
                 }
             } else { ProgressView().controlSize(.small) }

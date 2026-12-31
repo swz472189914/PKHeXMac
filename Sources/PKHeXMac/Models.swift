@@ -10,7 +10,7 @@ struct SaveOverview: Decodable, Sendable {
     let checksumsValid: Bool
     let isDemo: Bool
     var boxes: [BoxSummary]
-    let partyCount: Int
+    var partyCount: Int
     let boxSlotCount: Int
     let currentBox: Int
     let catalog: EditorCatalog
@@ -19,6 +19,7 @@ struct SaveOverview: Decodable, Sendable {
     let canUseEntityFiles: Bool
     let entityExtension: String
     var profile: TrainerProfile
+    let canTransferParty: Bool
 }
 
 struct BoxSummary: Decodable, Identifiable, Sendable {
@@ -123,6 +124,7 @@ struct HistoryResult: Decodable, Sendable {
     let detail: PokemonDetail?
     let boxes: [BoxSummary]
     let profile: TrainerProfile
+    let partyCount: Int
 }
 
 struct TrainerProfile: Decodable, Sendable {

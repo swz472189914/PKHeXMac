@@ -5,6 +5,54 @@ namespace PKHeXMac.Bridge;
 
 internal sealed partial class SaveSession
 {
+    private HistoryResult TransferParty(SaveFile sav, int box, int slot, int targetBox, int targetSlot, JsonElement request)
+    {
+        if (sav is not (SAV3E or SAV6XY or SAV8BS) || box < -1 || targetBox < -1)
+            throw new InvalidOperationException("当前格式不支持队伍与盒子互换。");
+        ValidateSlot(sav, box, slot);
+        if (targetBox == -1)
+        {
+            if (targetSlot < 0 || targetSlot > sav.PartyCount || targetSlot >= 6) throw new InvalidOperationException("队伍目标位置无效或已满。");
+        }
+        else ValidateSlot(sav, targetBox, targetSlot);
+        var source = GetEntity(sav, box, slot);
+        if (!source.Valid || source.Species == 0) throw new InvalidOperationException("来源宝可梦无效。");
+        if (box == targetBox && slot == targetSlot) return Snapshot(sav, box, slot);
+        if ((box >= 0 && sav.IsBoxSlotOverwriteProtected(box, slot)) || (targetBox >= 0 && sav.IsBoxSlotOverwriteProtected(targetBox, targetSlot)))
+            throw new InvalidOperationException("被队伍引用或锁定的盒子位置不能互换。");
+        var target = targetBox == -1 && targetSlot == sav.PartyCount ? sav.BlankPKM : GetEntity(sav, targetBox, targetSlot);
+        if (target.Species != 0 && (!target.Valid || !(request.TryGetProperty("confirmSwap", out var confirm) && confirm.GetBoolean())))
+            throw new InvalidOperationException("目标已有宝可梦或数据异常，请确认交换。");
+        if ((box == -1 && source is PK3 { HeldMailID: >= 0 }) || (targetBox == -1 && target is PK3 { HeldMailID: >= 0 } && target.Species != 0))
+            throw new InvalidOperationException("携带邮件的第三世代队员暂不支持互换。");
+        var staged = sav.Clone();
+        if (box == -1 && targetBox == -1)
+        {
+            if (!staged.SwapPartySlots(slot, targetSlot)) throw new InvalidOperationException("队伍内部只能交换已有成员。");
+        }
+        else
+        {
+            var party = staged.PartyData.ToList();
+            if (party.Any(pk => pk.Species == 0 || !pk.Valid)) throw new InvalidOperationException("队伍中有异常数据，互换未应用。");
+            var settings = EntityImportSettings.SlotTransition;
+            if (box >= 0)
+            {
+                if (targetSlot == party.Count) party.Add(source); else party[targetSlot] = source;
+                staged.SetBoxSlotAtIndex(target, box, slot, settings);
+            }
+            else
+            {
+                if (target.Species == 0) party.RemoveAt(slot); else party[slot] = target;
+                staged.SetBoxSlotAtIndex(source, targetBox, targetSlot, settings);
+            }
+            if (party.Count == 0 || !party.Any(pk => !pk.IsEgg)) throw new InvalidOperationException("必须保留至少一只非蛋的队员。");
+            staged.SetPartyData(party, settings);
+        }
+        var result = Snapshot(staged, targetBox, targetSlot);
+        CommitEdit(staged);
+        return result with { History = History, Detail = result.Detail! with { History = History } };
+    }
+
     internal DexOverview Dex() => Dex(RequireSave());
     private DexOverview Dex(SaveFile sav) => new(sav is SAV3E or SAV6XY or SAV8BS,
         Enumerable.Range(1, sav.HasPokeDex ? sav.MaxSpeciesID : 0).Where(id => sav.Personal.IsSpeciesInGame((ushort)id))

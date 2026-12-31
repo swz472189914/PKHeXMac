@@ -120,6 +120,7 @@ internal static class SelfTest
             TestTrainer(input, original);
             TestInventory(input, original);
             TestDex(input);
+            TestPartyTransfer(input);
             Console.WriteLine("PASS: parsing, editing, atomic batches, trainer profiles, source protection, checksums, EXP/PP, party stats, history, format rules, entity files, box arrangement, private backups and recovery.");
             return 0;
         }
@@ -330,6 +331,33 @@ internal static class SelfTest
         using var swap = JsonDocument.Parse("{\"command\":\"swapBoxSlots\",\"box\":0,\"slot\":0,\"targetBox\":0,\"targetSlot\":29}");
         Reject(() => session.Handle(swap.RootElement));
         Check(!session.History.HasChanges, "Locked swap leaves history unchanged");
+    }
+
+    private static void TestPartyTransfer(string input)
+    {
+        var session = new SaveSession(); session.Open(input);
+        HistoryResult Transfer(int box, int slot, int targetBox, int targetSlot, bool confirm = false)
+        {
+            using var json = JsonDocument.Parse(JsonSerializer.Serialize(new { command = "swapBoxSlots", box, slot, targetBox, targetSlot, confirmSwap = confirm }));
+            return (HistoryResult)session.Handle(json.RootElement);
+        }
+        Check(Transfer(0, 1, -1, 3).PartyCount == 4, "Box to party append");
+        Check(session.Box(0).Slots[1].Species == 0, "Append clears source box");
+        Check(ChangeHistory(session, true).PartyCount == 3, "Undo restores party count");
+        Check(Transfer(-1, 0, 0, 29).PartyCount == 2, "Party to empty box shifts remaining members");
+        Check(session.Detail(0, 29).Pokemon.Species == 25, "Party entity moved into box");
+        ChangeHistoryAt(session, true, 29);
+        Reject(() => Transfer(0, 1, -1, 0));
+        Check(Transfer(0, 1, -1, 0, true).Detail!.Pokemon.Species == 1, "Confirmed party swap");
+        Check(session.Detail(0, 1).Pokemon.Species == 25, "Swapped party member remains in box");
+        Reject(() => Transfer(0, 0, -1, 6));
+        var fixture = SaveSession.CreateDemo();
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(fixture.Data[^0x1F0..], 0x42454546);
+        fixture.SetPartyData([fixture.GetPartySlotAtIndex(0)], EntityImportSettings.FromFlags(EntityImportFlags.Checksum));
+        string single = Path.Combine(Path.GetDirectoryName(input)!, "single-party.sav");
+        File.WriteAllBytes(single, fixture.Write().ToArray()); session.Open(single);
+        Reject(() => Transfer(-1, 0, 0, 29));
+        Check(!session.History.HasChanges && session.Box(-1).Slots.Length == 1, "Last non-egg party member cannot be deposited");
     }
 
     private static void TestDex(string input)
@@ -546,7 +574,7 @@ internal static class SelfTest
         }
         Check(!Swap(0, 0, 0, 0).History.HasChanges, "Same-slot swap is a no-op");
         Reject(() => Swap(0, 0, 0, 1));
-        Reject(() => Swap(-1, 0, 0, 29));
+        Reject(() => Swap(-2, 0, 0, 29));
         Reject(() => Swap(0, 0, 0, 30));
         Reject(() => Swap(0, 29, 0, 0));
         var moved = Swap(0, 0, 1, 29);

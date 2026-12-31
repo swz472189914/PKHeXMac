@@ -125,7 +125,7 @@ final class AppModel: ObservableObject {
     var canRedo: Bool { !busy && !hasDraftChanges && history.canRedo }
     var canRenameBox: Bool { !busy && !hasDraftChanges && selectedBox >= 0 && overview?.canRenameBoxes == true }
     var canRearrange: Bool {
-        !busy && !hasDraftChanges && selectedBox >= 0 && detail?.pokemon.occupied == true &&
+        !busy && !hasDraftChanges && (selectedBox >= 0 || overview?.canTransferParty == true) && detail?.pokemon.occupied == true &&
             detail?.pokemon.dataValid == true && detail?.pokemon.locked == false
     }
     var canImportEntity: Bool {
@@ -278,6 +278,7 @@ final class AppModel: ObservableObject {
         history = result.history
         overview?.boxes = result.boxes
         overview?.profile = result.profile
+        overview?.partyCount = result.partyCount
         overview?.trainer = result.profile.name
     }
 
