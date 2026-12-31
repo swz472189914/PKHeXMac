@@ -112,7 +112,8 @@ internal static class SelfTest
             Check(session.Detail(0, 0).Pokemon.Nickname == "History4", "History bounded to 20 edits");
             Check(File.ReadAllBytes(input).SequenceEqual(original), "Source still unchanged after history operations");
             TestOtherFormats(directory);
-            Console.WriteLine("PASS: parsing, advanced editing, validation, atomic edits, source protection, checksums, EXP/PP preservation, party stats, undo/redo, history limits, format-specific rules.");
+            TestEntityFiles(directory, input, original);
+            Console.WriteLine("PASS: parsing, advanced editing, validation, source protection, checksums, EXP/PP, party stats, history, format rules, entity import/export, box names.");
             return 0;
         }
         catch (Exception ex)
@@ -184,6 +185,149 @@ internal static class SelfTest
         Reject(() => Edit(session, detail, nature: (detail.NatureId + 1) % 25));
         Edit(session, detail, evs: new[] { 255, 255, 0, 0, 0, 0 });
         Check(session.Detail(0, 0).Evs.Sum() == 510, "Gen3 permits 255 per stat");
+    }
+
+    private static void TestEntityFiles(string directory, string input, byte[] original)
+    {
+        var session = new SaveSession();
+        session.Open(input);
+        string entityPath = Path.Combine(directory, "pikachu.pk6");
+        ExportEntity(session, entityPath);
+        byte[] entityBytes = File.ReadAllBytes(entityPath);
+        var pk = EntityFormat.GetFromBytes(entityBytes, EntityContext.Gen6)!;
+        Check(pk.Species == 25 && pk.Valid, "Entity export parses with valid checksum");
+        Check(!session.History.HasChanges, "Entity export does not dirty save");
+        Reject(() => ExportEntity(session, entityPath));
+        Reject(() => ExportEntity(session, Path.Combine(directory, "wrong-extension.pk7")));
+        Reject(() => ExportEntity(session, Path.Combine(directory, "empty.pk6"), slot: 29));
+        Reject(() => ImportEntity(session, entityPath, slot: 0));
+        Check(!session.History.HasChanges, "Unconfirmed replacement leaves history untouched");
+        string originalName = ((SAV6XY)SaveUtil.GetSaveFile(input)!).GetBoxName(0);
+        Check(!Rename(session, originalName).History.HasChanges, "No-op box rename");
+        Reject(() => Rename(session, ""));
+        Reject(() => Rename(session, "Bad\nName"));
+        Reject(() => Rename(session, new string('a', 32)));
+        Reject(() => Rename(session, "Party", box: -1));
+        var renamed = Rename(session, "Favorites");
+        Check(renamed.Boxes[0].Name == "Favorites" && renamed.Boxes[0].Count == 12, "Box rename metadata");
+        var imported = ImportEntity(session, entityPath, slot: 29);
+        Check(imported.Detail!.Pokemon.Species == 25 && imported.Boxes[0].Count == 13, "Import into empty slot updates count");
+        Check(File.ReadAllBytes(entityPath).SequenceEqual(entityBytes), "Import source file unchanged");
+        Check(ChangeHistoryAt(session, true, 29).Boxes[0].Count == 12, "Undo import updates count");
+        var undone = ChangeHistoryAt(session, true, 29);
+        Check(undone.Boxes[0].Name == originalName && !undone.History.HasChanges, "Undo rename restores original state");
+        ChangeHistoryAt(session, false, 29);
+        ChangeHistoryAt(session, false, 29);
+        ExportEntity(session, Path.Combine(directory, "imported.pk6"), slot: 29);
+        Check(session.History.HasChanges, "Entity export must not mark whole save exported");
+
+        string shortFile = Path.Combine(directory, "short.pk6");
+        File.WriteAllBytes(shortFile, new byte[10]);
+        Reject(() => ImportEntity(session, shortFile));
+        string corrupted = Path.Combine(directory, "corrupted.pk6");
+        var corruptedBytes = entityBytes.ToArray();
+        corruptedBytes[8] ^= 1;
+        File.WriteAllBytes(corrupted, corruptedBytes);
+        Reject(() => ImportEntity(session, corrupted));
+        string oversized = Path.Combine(directory, "oversized.pk6");
+        File.WriteAllBytes(oversized, new byte[65537]);
+        Reject(() => ImportEntity(session, oversized));
+        string wrongExtension = Path.Combine(directory, "wrong.pk7");
+        File.WriteAllBytes(wrongExtension, entityBytes);
+        Reject(() => ImportEntity(session, wrongExtension));
+        var wrongFormat = new PK3 { Species = 25, Nickname = "Pikachu", Language = 2 };
+        var wrongBytes = new byte[wrongFormat.SIZE_STORED];
+        wrongFormat.WriteDecryptedDataStored(wrongBytes);
+        string wrongFormatPath = Path.Combine(directory, "wrong-format.pk6");
+        File.WriteAllBytes(wrongFormatPath, wrongBytes);
+        Reject(() => ImportEntity(session, wrongFormatPath));
+        Check(session.Box(0).Slots[28].Species == 0 && session.Box(0).Slots[29].Species == 25, "Rejected imports preserve target slots");
+        var replaced = ImportEntity(session, entityPath, slot: 1, replace: true);
+        Check(replaced.Detail!.Pokemon.Species == 25 && replaced.Boxes[0].Count == 13, "Confirmed replacement keeps count");
+        string output = Path.Combine(directory, "entity-save.sav");
+        session.Export(output);
+        var exported = (SAV6XY)SaveUtil.GetSaveFile(output)!;
+        Check(exported.GetBoxName(0) == "Favorites" && exported.GetBoxSlotAtIndex(0, 29).Species == 25 && exported.ChecksumsValid,
+            "Imported entity and box name persist in exported save");
+        Check(File.ReadAllBytes(input).SequenceEqual(original), "Original save unchanged after entity operations");
+
+        session.Demo();
+        Reject(() => ExportEntity(session, Path.Combine(directory, "demo.pk6")));
+        TestPartyEggProtection(directory, entityBytes);
+        TestLockedImport(directory);
+    }
+
+    private static void TestPartyEggProtection(string directory, byte[] entityBytes)
+    {
+        var fixture = SaveSession.CreateDemo();
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(fixture.Data[^0x1F0..], 0x42454546);
+        for (int i = 1; i < 3; i++)
+        {
+            var member = fixture.GetPartySlotAtIndex(i);
+            member.IsEgg = true;
+            fixture.SetPartySlotAtIndex(member, i, EntityImportSettings.FromFlags(EntityImportFlags.Checksum));
+        }
+        // Unused party slots can contain leftover data; they must not count as active non-egg members.
+        var leftover = fixture.GetPartySlotAtIndex(0);
+        byte[] leftoverBytes = new byte[fixture.SIZE_PARTYSLOT];
+        leftover.WriteEncryptedDataParty(leftoverBytes);
+        fixture.SetPartySlotRaw(leftoverBytes, 3, updatePartyCount: false);
+        string input = Path.Combine(directory, "egg-party.sav");
+        File.WriteAllBytes(input, fixture.Write().ToArray());
+        var egg = EntityFormat.GetFromBytes(entityBytes.ToArray(), EntityContext.Gen6)!;
+        egg.IsEgg = true;
+        byte[] eggBytes = new byte[egg.SIZE_STORED];
+        egg.WriteDecryptedDataStored(eggBytes);
+        string eggPath = Path.Combine(directory, "egg.pk6");
+        File.WriteAllBytes(eggPath, eggBytes);
+        var session = new SaveSession();
+        session.Open(input);
+        Reject(() => ImportEntity(session, eggPath, slot: 0, replace: true, box: -1));
+        Check(!session.History.HasChanges && !session.Detail(-1, 0).Pokemon.IsEgg, "Reject replacing the last non-egg party member");
+    }
+
+    private static void TestLockedImport(string directory)
+    {
+        var fixture = new SAV8BS { Version = GameVersion.BD, OT = "Preview", Language = 2 };
+        var pk = new PB8 { Species = 25, Nickname = "Pikachu", Language = 2, Version = GameVersion.BD, Move1 = 85 };
+        fixture.SetBoxSlotAtIndex(pk, 0, 0, EntityImportSettings.FromFlags(EntityImportFlags.Checksum));
+        fixture.BoxLayout.ClearBattleTeams();
+        fixture.BoxLayout.TeamSlots[0] = 0;
+        fixture.BoxLayout.LockedTeam = 1;
+        fixture.BoxLayout.SaveBattleTeams();
+        string input = Path.Combine(directory, "locked.sav");
+        File.WriteAllBytes(input, fixture.Write().ToArray());
+        var session = new SaveSession();
+        session.Open(input);
+        Check(session.Detail(0, 0).Pokemon.ImportProtected, "Protected slot exposed to native client");
+        string entity = Path.Combine(directory, "locked.pb8");
+        ExportEntity(session, entity);
+        Reject(() => ImportEntity(session, entity, slot: 0, replace: true));
+        Check(!session.History.HasChanges, "Protected imports do not mutate history");
+    }
+
+    private static HistoryResult ImportEntity(SaveSession session, string path, int slot = 28, bool replace = false, int box = 0)
+    {
+        using var json = JsonDocument.Parse(JsonSerializer.Serialize(new { command = "importEntity", path, box, slot, replace }));
+        return (HistoryResult)session.Handle(json.RootElement);
+    }
+
+    private static ExportResult ExportEntity(SaveSession session, string path, int slot = 0)
+    {
+        using var json = JsonDocument.Parse(JsonSerializer.Serialize(new { command = "exportEntity", path, box = 0, slot }));
+        return (ExportResult)session.Handle(json.RootElement);
+    }
+
+    private static HistoryResult Rename(SaveSession session, string name, int box = 0)
+    {
+        using var json = JsonDocument.Parse(JsonSerializer.Serialize(new { command = "renameBox", name, box, slot = 0 }));
+        return (HistoryResult)session.Handle(json.RootElement);
+    }
+
+    private static HistoryResult ChangeHistoryAt(SaveSession session, bool backwards, int slot)
+    {
+        using var json = JsonDocument.Parse(JsonSerializer.Serialize(new { box = 0, slot }));
+        return session.ChangeHistory(backwards, json.RootElement);
     }
 
     private static void Reject(Action action)

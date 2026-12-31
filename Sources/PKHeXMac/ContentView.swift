@@ -3,6 +3,7 @@ import SwiftUI
 struct ContentView: View {
     @ObservedObject var model: AppModel
     let delegate: AppDelegate
+    @State private var showingBoxNameEditor = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -44,7 +45,8 @@ struct ContentView: View {
                     .disabled(!model.canExport)
             }
         }
-        .alert("操作未完成", isPresented: Binding(get: { model.error != nil }, set: { if !$0 { model.error = nil } })) {
+        .sheet(isPresented: $showingBoxNameEditor) { BoxNameEditor(model: model) }
+        .alert("操作未完成", isPresented: Binding(get: { model.error != nil && !showingBoxNameEditor }, set: { if !$0 { model.error = nil } })) {
             Button("好", role: .cancel) { model.error = nil }
         } message: { Text(model.error ?? "") }
     }
@@ -147,6 +149,8 @@ struct ContentView: View {
                     Spacer()
                     if model.selectedBox >= 0 {
                         HStack(spacing: 2) {
+                            Button { showingBoxNameEditor = true } label: { Image(systemName: "pencil") }
+                                .help("重命名当前盒子").disabled(!model.canRenameBox)
                             Button { model.selectBox(model.selectedBox - 1) } label: { Image(systemName: "chevron.left") }
                                 .disabled(model.selectedBox == 0 || model.busy)
                             Button { model.selectBox(model.selectedBox + 1) } label: { Image(systemName: "chevron.right") }
@@ -247,6 +251,6 @@ struct PokemonCell: View {
         }
         .buttonStyle(.plain).onHover { hovered = $0 }
         .accessibilityLabel("位置 \(pokemon.slot + 1)，\(pokemon.speciesName)" + (pokemon.occupied ? "，等级 \(pokemon.level)" : ""))
-        .help(pokemon.occupied ? "\(pokemon.nickname) · #\(pokemon.species)" : "空位置 · 第一版不支持创建宝可梦")
+        .help(pokemon.occupied ? "\(pokemon.nickname) · #\(pokemon.species)" : "空位置 · 支持的格式可导入宝可梦文件")
     }
 }

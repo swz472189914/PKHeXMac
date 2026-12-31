@@ -60,6 +60,9 @@ internal sealed class SaveSession
             "update" => Update(request),
             "undo" => ChangeHistory(true, request),
             "redo" => ChangeHistory(false, request),
+            "importEntity" => ImportEntity(request),
+            "exportEntity" => ExportEntity(request),
+            "renameBox" => RenameBox(request),
             "export" => Export(request.GetProperty("path").GetString() ?? ""),
             _ => throw new InvalidOperationException("未知命令。"),
         };
@@ -97,17 +100,21 @@ internal sealed class SaveSession
 
     private SaveOverview Overview(SaveFile sav, string fileName, bool isDemo)
     {
-        var boxes = Enumerable.Range(0, sav.HasBox ? sav.BoxCount : 0).Select(i =>
-        {
-            var name = sav is IBoxDetailName names ? names.GetBoxName(i) : "";
-            var count = Enumerable.Range(0, sav.BoxSlotCount).Count(s => sav.GetBoxSlotAtIndex(i, s).Species != 0);
-            return new BoxSummary(i, string.IsNullOrWhiteSpace(name) ? $"盒子 {i + 1:00}" : name, count);
-        }).ToArray();
+        var boxes = BoxSummaries(sav);
         return new SaveOverview(fileName, sav.Version.ToString(), sav.Generation, sav.OT, sav.DisplayTID,
             sav.PlayTimeString, sav.ChecksumsValid, isDemo, boxes, sav.HasParty ? sav.PartyCount : 0,
             sav.BoxSlotCount, Math.Clamp(sav.CurrentBox, 0, Math.Max(0, boxes.Length - 1)),
-            Catalog(sav), new HistoryState(false, false, false));
+            Catalog(sav), new HistoryState(false, false, false), sav is IBoxDetailName,
+            sav.Generation >= 3, sav.BlankPKM.Extension);
     }
+
+    private static BoxSummary[] BoxSummaries(SaveFile sav) =>
+        Enumerable.Range(0, sav.HasBox ? sav.BoxCount : 0).Select(i =>
+        {
+            var name = sav is IBoxDetailNameRead names ? names.GetBoxName(i) : "";
+            var count = Enumerable.Range(0, sav.BoxSlotCount).Count(s => sav.GetBoxSlotAtIndex(i, s).Species != 0);
+            return new BoxSummary(i, string.IsNullOrWhiteSpace(name) ? $"盒子 {i + 1:00}" : name, count);
+        }).ToArray();
 
     private EditorCatalog Catalog(SaveFile sav)
     {
@@ -151,7 +158,7 @@ internal sealed class SaveSession
         return new PokemonSummary(slot, pk.Species, pk.Form, occupied ? Name(strings.specieslist, pk.Species) : "空位",
             occupied ? pk.Nickname : "", occupied ? pk.CurrentLevel : 0, pk.IsShiny, pk.IsEgg,
             occupied && pk.Valid, box >= 0 && sav.IsBoxSlotLocked(box, slot),
-            pi?.Type1 ?? 0, pi?.Type2 ?? 0);
+            pi?.Type1 ?? 0, pi?.Type2 ?? 0, box >= 0 && sav.IsBoxSlotOverwriteProtected(box, slot));
     }
 
     private PokemonDetail Describe(SaveFile sav, PKM pk, int box, int slot)
@@ -292,12 +299,17 @@ internal sealed class SaveSession
         if (box == -1) staged.SetPartySlotAtIndex(pk, slot, settings);
         else staged.SetBoxSlotAtIndex(pk, box, slot, settings);
         var result = Describe(staged, GetEntity(staged, box, slot), box, slot);
-        undo.Add(new HistoryEntry(sav, revision));
+        CommitEdit(staged);
+        return result with { History = History };
+    }
+
+    private void CommitEdit(SaveFile staged)
+    {
+        undo.Add(new HistoryEntry(RequireSave(), revision));
         if (undo.Count > 20) undo.RemoveAt(0);
         redo.Clear();
         revision = ++nextRevision;
         save = staged;
-        return result with { History = History };
     }
 
     private static int[] ReadArray(JsonElement request, string name, int[] original) =>
@@ -324,11 +336,94 @@ internal sealed class SaveSession
         var entry = from[^1];
         var contents = Box(entry.Save, box);
         var detail = slot.HasValue ? Describe(entry.Save, GetEntity(entry.Save, box, slot.Value), box, slot.Value) : null;
+        var boxes = BoxSummaries(entry.Save);
         to.Add(new HistoryEntry(sav, revision));
         from.RemoveAt(from.Count - 1);
         save = entry.Save;
         revision = entry.Revision;
-        return new HistoryResult(History, contents, detail is null ? null : detail with { History = History });
+        return new HistoryResult(History, contents, detail is null ? null : detail with { History = History }, boxes);
+    }
+
+    internal HistoryResult ImportEntity(JsonElement request)
+    {
+        var sav = RequireSave();
+        if (sav.Generation < 3)
+            throw new InvalidOperationException("第一、二世代的单体文件还包含昵称列表，暂不支持导入。");
+        int box = request.GetProperty("box").GetInt32();
+        int slot = request.GetProperty("slot").GetInt32();
+        ValidateSlot(sav, box, slot);
+        if (box >= 0 && sav.IsBoxSlotOverwriteProtected(box, slot))
+            throw new InvalidOperationException("该位置被游戏锁定或被队伍/战斗队伍引用，不能用导入替换。");
+        var previous = GetEntity(sav, box, slot);
+        bool replace = request.TryGetProperty("replace", out var replaceValue) && replaceValue.GetBoolean();
+        if (previous.Species != 0 && !replace)
+            throw new InvalidOperationException("该位置已有宝可梦，请明确确认替换，或选择空位。");
+        string path = Path.GetFullPath(request.GetProperty("path").GetString() ?? "");
+        if (!string.Equals(Path.GetExtension(path), "." + sav.BlankPKM.Extension, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException($"当前存档只接受 .{sav.BlankPKM.Extension} 文件，不会自动做跨格式转换。");
+        var info = new FileInfo(path);
+        if (!info.Exists || info.Length == 0 || info.Length > 64 * 1024)
+            throw new InvalidOperationException("请选择有效的单只宝可梦文件（最大 64 KB）。");
+        var pk = EntityFormat.GetFromBytes(File.ReadAllBytes(path), sav.Context)
+            ?? throw new InvalidOperationException("无法识别宝可梦文件，请检查内容和扩展名。");
+        if (pk.GetType() != sav.PKMType || !pk.Valid || pk.Species == 0)
+            throw new InvalidOperationException("宝可梦格式不兼容、数据校验失败或文件为空。");
+        if (pk.Species > sav.MaxSpeciesID || !sav.Personal.IsPresentInGame(pk.Species, pk.Form))
+            throw new InvalidOperationException("该游戏不支持这个物种或形态。");
+        if (box == -1 && pk.IsEgg && !Enumerable.Range(0, sav.PartyCount)
+            .Any(i => i != slot && sav.GetPartySlotAtIndex(i) is { Species: > 0, IsEgg: false }))
+            throw new InvalidOperationException("队伍至少要保留一只非蛋的宝可梦。");
+        var staged = sav.Clone();
+        if (box == -1) staged.SetPartySlotAtIndex(pk, slot, EntityImportSettings.SlotTransition);
+        else staged.SetBoxSlotAtIndex(pk, box, slot, EntityImportSettings.SlotTransition);
+        var result = Snapshot(staged, box, slot);
+        CommitEdit(staged);
+        return result with { History = History, Detail = result.Detail! with { History = History } };
+    }
+
+    internal HistoryResult RenameBox(JsonElement request)
+    {
+        var sav = RequireSave();
+        int box = request.GetProperty("box").GetInt32();
+        int? slot = request.TryGetProperty("slot", out var slotValue) ? slotValue.GetInt32() : null;
+        ValidateBox(sav, box);
+        if (box < 0 || sav is not IBoxDetailName names)
+            throw new InvalidOperationException("当前存档不支持重命名这个盒子。");
+        if (slot.HasValue) ValidateSlot(sav, box, slot.Value);
+        string name = request.GetProperty("name").GetString() ?? "";
+        if (string.IsNullOrWhiteSpace(name) || name.Length > 32 || name.Any(char.IsControl))
+            throw new InvalidOperationException("盒子名称不能为空，不能含控制字符，最多 32 个 UTF-16 字符；实际限制由游戏决定。");
+        if (names.GetBoxName(box) == name) return Snapshot(sav, box, slot);
+        var staged = sav.Clone();
+        var changedNames = (IBoxDetailName)staged;
+        changedNames.SetBoxName(box, name);
+        if (changedNames.GetBoxName(box) != name)
+            throw new InvalidOperationException("该游戏无法完整保存这个盒子名称，请缩短名称或换用支持的字符。");
+        var result = Snapshot(staged, box, slot);
+        CommitEdit(staged);
+        return result with { History = History, Detail = result.Detail is null ? null : result.Detail with { History = History } };
+    }
+
+    private HistoryResult Snapshot(SaveFile sav, int box, int? slot) => new(History, Box(sav, box),
+        slot.HasValue ? Describe(sav, GetEntity(sav, box, slot.Value), box, slot.Value) : null, BoxSummaries(sav));
+
+    internal ExportResult ExportEntity(JsonElement request)
+    {
+        var sav = RequireSave();
+        if (demo || sav.Generation < 3)
+            throw new InvalidOperationException("演示模式和第一、二世代暂不支持单体导出，请打开第三世代及以后的实际存档。");
+        int box = request.GetProperty("box").GetInt32();
+        int slot = request.GetProperty("slot").GetInt32();
+        ValidateSlot(sav, box, slot);
+        var pk = GetEntity(sav, box, slot);
+        if (pk.Species == 0 || !pk.Valid)
+            throw new InvalidOperationException("空位置或数据校验失败的宝可梦不能导出。");
+        string path = request.GetProperty("path").GetString() ?? "";
+        if (!string.Equals(Path.GetExtension(path), "." + pk.Extension, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException($"请使用 .{pk.Extension} 扩展名。");
+        byte[] bytes = new byte[pk.SIZE_STORED];
+        pk.WriteDecryptedDataStored(bytes);
+        return new ExportResult(WriteNewFile(path, bytes), bytes.Length, History);
     }
 
     internal object Export(string path)
@@ -336,10 +431,17 @@ internal sealed class SaveSession
         var sav = RequireSave();
         if (demo)
             throw new InvalidOperationException("演示数据不是可游玩的存档，不能导出。请先打开自己的存档。");
+        byte[] bytes = sav.Clone().Write().ToArray();
+        string output = WriteNewFile(path, bytes);
+        exportedRevision = revision;
+        return new ExportResult(output, bytes.Length, History);
+    }
+
+    private string WriteNewFile(string path, byte[] bytes)
+    {
         string output = Path.GetFullPath(path);
         if (output == source || File.Exists(output) || Directory.Exists(output))
             throw new InvalidOperationException("为保护存档，请选择一个尚不存在的新文件名；不能覆盖原文件或其他文件。");
-        byte[] bytes = sav.Clone().Write().ToArray();
         string temp = Path.Combine(Path.GetDirectoryName(output)!, $".pkhex-{Guid.NewGuid():N}.tmp");
         try
         {
@@ -354,8 +456,7 @@ internal sealed class SaveSession
         {
             if (File.Exists(temp)) File.Delete(temp);
         }
-        exportedRevision = revision;
-        return new ExportResult(output, bytes.Length, History);
+        return output;
     }
 
     private SaveFile RequireSave() => save ?? throw new InvalidOperationException("请先打开存档。");
@@ -407,10 +508,10 @@ internal sealed class SaveSession
 internal record BoxSummary(int Id, string Name, int Count);
 internal record SaveOverview(string FileName, string Game, int Generation, string Trainer, uint TrainerId,
     string PlayTime, bool ChecksumsValid, bool IsDemo, BoxSummary[] Boxes, int PartyCount, int BoxSlotCount, int CurrentBox,
-    EditorCatalog Catalog, HistoryState History);
+    EditorCatalog Catalog, HistoryState History, bool CanRenameBoxes, bool CanUseEntityFiles, string EntityExtension);
 internal record BoxContents(int Box, PokemonSummary[] Slots);
 internal record PokemonSummary(int Slot, int Species, int Form, string SpeciesName, string Nickname, int Level,
-    bool IsShiny, bool IsEgg, bool DataValid, bool Locked, int Type1, int Type2);
+    bool IsShiny, bool IsEgg, bool DataValid, bool Locked, int Type1, int Type2, bool ImportProtected);
 internal record PokemonDetail(int Box, PokemonSummary Pokemon, string Trainer, uint TrainerId, int Friendship,
     string Nature, string Ability, string Item, int[] Ivs, int[] Evs, string[] Moves, int MaxIV, int MaxNicknameLength,
     bool CanEditIVs, bool Legal, bool Parsed, string Report, int NatureId, int ItemId, int[] MoveIds,
@@ -419,5 +520,5 @@ internal record EditorOption(int Id, string Name);
 internal record EditorCatalog(EditorOption[] Items, EditorOption[] Moves, EditorOption[] Natures);
 internal record HistoryState(bool CanUndo, bool CanRedo, bool HasChanges);
 internal record HistoryEntry(SaveFile Save, int Revision);
-internal record HistoryResult(HistoryState History, BoxContents Contents, PokemonDetail? Detail);
+internal record HistoryResult(HistoryState History, BoxContents Contents, PokemonDetail? Detail, BoxSummary[] Boxes);
 internal record ExportResult(string Path, int Bytes, HistoryState History);

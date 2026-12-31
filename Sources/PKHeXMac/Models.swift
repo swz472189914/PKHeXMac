@@ -9,12 +9,15 @@ struct SaveOverview: Decodable, Sendable {
     let playTime: String
     let checksumsValid: Bool
     let isDemo: Bool
-    let boxes: [BoxSummary]
+    var boxes: [BoxSummary]
     let partyCount: Int
     let boxSlotCount: Int
     let currentBox: Int
     let catalog: EditorCatalog
     let history: HistoryState
+    let canRenameBoxes: Bool
+    let canUseEntityFiles: Bool
+    let entityExtension: String
 }
 
 struct BoxSummary: Decodable, Identifiable, Sendable {
@@ -42,6 +45,7 @@ struct PokemonSummary: Decodable, Identifiable, Sendable {
     let locked: Bool
     let type1: Int
     let type2: Int
+    let importProtected: Bool
     var occupied: Bool { species != 0 }
 }
 
@@ -95,6 +99,7 @@ struct HistoryResult: Decodable, Sendable {
     let history: HistoryState
     let contents: BoxContents
     let detail: PokemonDetail?
+    let boxes: [BoxSummary]
 }
 
 struct EditDraft: Equatable {
@@ -165,6 +170,8 @@ struct BridgeRequest: Encodable, Sendable {
     var natureId: Int? = nil
     var itemId: Int? = nil
     var moveIds: [Int]? = nil
+    var name: String? = nil
+    var replace: Bool? = nil
 }
 
 struct ExportResult: Decodable, Sendable {

@@ -26,6 +26,15 @@ final class AppModel: ObservableObject {
     var hasAppliedChanges: Bool { history.hasChanges }
     var canUndo: Bool { !busy && !hasDraftChanges && history.canUndo }
     var canRedo: Bool { !busy && !hasDraftChanges && history.canRedo }
+    var canRenameBox: Bool { !busy && !hasDraftChanges && selectedBox >= 0 && overview?.canRenameBoxes == true }
+    var canImportEntity: Bool {
+        !busy && !hasDraftChanges && selectedSlot != nil && overview?.canUseEntityFiles == true &&
+            detail?.pokemon.importProtected == false
+    }
+    var canExportEntity: Bool {
+        !busy && !hasDraftChanges && overview?.canUseEntityFiles == true && overview?.isDemo == false &&
+            detail?.pokemon.occupied == true && detail?.pokemon.dataValid == true
+    }
     var canExport: Bool { overview != nil && overview?.isDemo == false && !busy && !hasDraftChanges }
     var canApply: Bool {
         guard let detail, let draft else { return false }
@@ -149,11 +158,75 @@ final class AppModel: ObservableObject {
         perform {
             let request = BridgeRequest(command: backwards ? "undo" : "redo", box: self.selectedBox, slot: self.selectedSlot)
             let result = try await self.bridge.request(request, as: HistoryResult.self)
-            self.contents = result.contents
-            self.detail = result.detail
-            self.draft = result.detail.map(EditDraft.init)
-            self.history = result.history
+            self.installHistoryResult(result)
             self.status = backwards ? "已撤销上次应用 · 原存档未改动" : "已重做修改 · 原存档未改动"
+        }
+    }
+
+    private func installHistoryResult(_ result: HistoryResult) {
+        contents = result.contents
+        detail = result.detail
+        draft = result.detail.map(EditDraft.init)
+        history = result.history
+        overview?.boxes = result.boxes
+    }
+
+    func importEntityPanel() {
+        guard canImportEntity, let detail else { return }
+        let panel = NSOpenPanel()
+        panel.title = "导入单只宝可梦"
+        panel.message = "当前存档只接受 .\(overview?.entityExtension ?? "pk") 文件，不做跨世代自动转换。"
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        if detail.pokemon.occupied {
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "替换这个位置的宝可梦？"
+            alert.informativeText = "\(boxName) · 位置 \(detail.pokemon.slot + 1)：\(detail.pokemon.speciesName)\n导入会替换内存中的这个位置，可以撤销；原存档不会被修改。"
+            alert.addButton(withTitle: "取消")
+            alert.addButton(withTitle: "确认替换")
+            guard alert.runModal() == .alertSecondButtonReturn else { return }
+        }
+        importEntity(from: url, replacing: detail.pokemon.occupied)
+    }
+
+    func importEntity(from url: URL, replacing: Bool) {
+        guard canImportEntity, let slot = selectedSlot else { return }
+        perform {
+            let request = BridgeRequest(command: "importEntity", path: url.path, box: self.selectedBox, slot: slot, replace: replacing)
+            let result = try await self.bridge.request(request, as: HistoryResult.self)
+            self.installHistoryResult(result)
+            self.status = "宝可梦已导入到内存 · 可撤销，尚未保存存档"
+        }
+    }
+
+    func exportEntityPanel() {
+        guard canExportEntity, let detail else { return }
+        let panel = NSSavePanel()
+        panel.title = "导出单只宝可梦"
+        panel.message = "导出不等于保存整个存档，请使用一个新文件名。"
+        panel.nameFieldStringValue = "Pokemon-\(detail.pokemon.species).\(overview?.entityExtension ?? "pk")"
+        if panel.runModal() == .OK, let url = panel.url { exportEntity(to: url) }
+    }
+
+    func exportEntity(to url: URL) {
+        guard canExportEntity, let slot = selectedSlot else { return }
+        perform {
+            let request = BridgeRequest(command: "exportEntity", path: url.path, box: self.selectedBox, slot: slot)
+            let result = try await self.bridge.request(request, as: ExportResult.self)
+            self.status = "已导出 \(URL(fileURLWithPath: result.path).lastPathComponent) · 未保存整个存档"
+        }
+    }
+
+    func renameBox(_ name: String, onSuccess: @escaping () -> Void = {}) {
+        guard canRenameBox else { return }
+        perform {
+            let request = BridgeRequest(command: "renameBox", box: self.selectedBox, slot: self.selectedSlot, name: name)
+            let result = try await self.bridge.request(request, as: HistoryResult.self)
+            self.installHistoryResult(result)
+            self.status = "盒子名称已修改到内存 · 尚未保存存档"
+            onSuccess()
         }
     }
 
@@ -166,7 +239,7 @@ final class AppModel: ObservableObject {
         guard canExport else { return }
         let panel = NSSavePanel()
         panel.title = "另存为新存档"
-        panel.message = "请使用一个新文件名；第一版不会覆盖任何已有文件。"
+        panel.message = "请使用一个新文件名；不会覆盖任何已有文件。"
         let name = overview?.fileName ?? "main"
         let url = URL(fileURLWithPath: name)
         let stem = url.deletingPathExtension().lastPathComponent
@@ -193,6 +266,7 @@ final class AppModel: ObservableObject {
     }
 
     private func perform(_ operation: @escaping @MainActor () async throws -> Void) {
+        error = nil
         busy = true
         Task {
             defer { self.busy = false }

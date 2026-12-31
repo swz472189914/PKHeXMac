@@ -29,6 +29,11 @@ struct PKHeXMacApp: App {
                     .keyboardShortcut("s").disabled(!model.canExport)
                 Button("应用当前编辑", action: model.apply)
                     .keyboardShortcut("s", modifiers: [.command, .shift]).disabled(!model.canApply)
+                Divider()
+                Button("导入单只宝可梦…", action: model.importEntityPanel)
+                    .keyboardShortcut("i").disabled(!model.canImportEntity)
+                Button("导出单只宝可梦…", action: model.exportEntityPanel)
+                    .keyboardShortcut("e", modifiers: [.command, .shift]).disabled(!model.canExportEntity)
             }
             CommandGroup(after: .undoRedo) {
                 Divider()
@@ -41,7 +46,7 @@ struct PKHeXMacApp: App {
                 Button("关于 PKHeX for Mac") {
                     NSApp.orderFrontStandardAboutPanel(options: [
                         .applicationName: "PKHeX for Mac · Preview",
-                        .applicationVersion: "0.2.0",
+                        .applicationVersion: "0.3.0",
                         .credits: NSAttributedString(string: "非官方 SwiftUI 客户端\n基于 kwsch/PKHeX · GPL-3.0-or-later\n所有处理均在本机完成")
                     ])
                 }

@@ -93,6 +93,37 @@ final class PKHeXMacTests: XCTestCase {
     }
 
     @MainActor
+    func testEntityImportAndBoxMetadata() async throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let fixture = root.appendingPathComponent("Upstream/Tests/PKHeX.Core.Tests/Legality/Legal/Generation 6/263 - Zigzagoon - 2746E8288E7E.pk6")
+        let originalBytes = try Data(contentsOf: fixture)
+        let model = AppModel(bridge: CoreBridge(executableURL: executable))
+        await complete(model, action: model.loadDemo)
+        await complete(model) { model.selectSlot(29) }
+        XCTAssertTrue(model.canImportEntity)
+        XCTAssertFalse(model.canExportEntity)
+        await complete(model) { model.importEntity(from: fixture, replacing: false) }
+        XCTAssertNil(model.error)
+        XCTAssertEqual(model.detail?.pokemon.species, 263)
+        XCTAssertEqual(model.overview?.boxes.first?.count, 13)
+        XCTAssertTrue(model.hasAppliedChanges)
+        XCTAssertEqual(try Data(contentsOf: fixture), originalBytes)
+        await complete(model) { model.renameBox("Favorites") }
+        XCTAssertEqual(model.boxName, "Favorites")
+        await complete(model, action: model.undo)
+        XCTAssertNotEqual(model.boxName, "Favorites")
+        XCTAssertEqual(model.overview?.boxes.first?.count, 13)
+        await complete(model, action: model.undo)
+        XCTAssertFalse(model.hasUnsavedChanges)
+        XCTAssertEqual(model.overview?.boxes.first?.count, 12)
+        XCTAssertEqual(model.detail?.pokemon.species, 0)
+        await complete(model, action: model.redo)
+        XCTAssertEqual(model.overview?.boxes.first?.count, 13)
+        XCTAssertEqual(model.detail?.pokemon.species, 263)
+        XCTAssertFalse(model.canExportEntity, "Demo entity exports are blocked")
+    }
+
+    @MainActor
     func testAppModelAppliesAndRestoresHistory() async {
         let model = AppModel(bridge: CoreBridge(executableURL: executable))
         await complete(model, action: model.loadDemo)

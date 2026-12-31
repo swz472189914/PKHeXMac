@@ -31,6 +31,13 @@ struct InspectorView: View {
                 }
                 Divider()
                 HStack {
+                    Button(action: model.importEntityPanel) { Label("导入…", systemImage: "square.and.arrow.down") }
+                        .disabled(!model.canImportEntity)
+                    Button(action: model.exportEntityPanel) { Label("导出…", systemImage: "square.and.arrow.up") }
+                        .disabled(!model.canExportEntity)
+                    Spacer()
+                }.font(.system(size: 11)).padding(.horizontal, 14).padding(.top, 12)
+                HStack {
                     Button("还原", action: model.resetDraft).disabled(!model.hasDraftChanges || model.busy)
                     Spacer()
                     Button("应用修改", action: model.apply).buttonStyle(.borderedProminent).disabled(!model.canApply)
@@ -38,7 +45,8 @@ struct InspectorView: View {
             } else {
                 Spacer()
                 ContentUnavailableView(model.detail == nil ? "选择一只宝可梦" : "这是一个空位", systemImage: "cursorarrow.click",
-                    description: Text("第一版支持编辑已有宝可梦。"))
+                    description: Text(model.overview?.canUseEntityFiles == true ? "选择空位可导入同格式宝可梦文件。" : "当前格式暂不支持单体导入。"))
+                Button("导入宝可梦…", action: model.importEntityPanel).disabled(!model.canImportEntity)
                 Spacer()
             }
         }.background(Theme.canvas)
