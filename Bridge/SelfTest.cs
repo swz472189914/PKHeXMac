@@ -119,6 +119,7 @@ internal static class SelfTest
             TestBatch(input, original);
             TestTrainer(input, original);
             TestInventory(input, original);
+            TestDex(input);
             Console.WriteLine("PASS: parsing, editing, atomic batches, trainer profiles, source protection, checksums, EXP/PP, party stats, history, format rules, entity files, box arrangement, private backups and recovery.");
             return 0;
         }
@@ -329,6 +330,22 @@ internal static class SelfTest
         using var swap = JsonDocument.Parse("{\"command\":\"swapBoxSlots\",\"box\":0,\"slot\":0,\"targetBox\":0,\"targetSlot\":29}");
         Reject(() => session.Handle(swap.RootElement));
         Check(!session.History.HasChanges, "Locked swap leaves history unchanged");
+    }
+
+    private static void TestDex(string input)
+    {
+        var session = new SaveSession(); session.Open(input);
+        Check(session.Dex().CanEdit && session.Dex().Entries.Any(x => x.Id == 25), "Dex catalog available");
+        DexResult Update(bool seen, bool caught)
+        {
+            using var json = JsonDocument.Parse(JsonSerializer.Serialize(new { box = 0, slot = 0, speciesId = 25, seen, caught }));
+            return session.UpdateDex(json.RootElement);
+        }
+        Reject(() => Update(false, true));
+        Check(Update(true, true).Dex.Entries.First(x => x.Id == 25).Caught, "Dex flags updated");
+        ChangeHistory(session, true); Check(!session.History.HasChanges, "Dex undo"); ChangeHistory(session, false);
+        string output = Path.Combine(Path.GetDirectoryName(input)!, "dex.sav"); session.Export(output);
+        var sav = SaveUtil.GetSaveFile(output)!; Check(sav.GetCaught(25) && sav.GetSeen(25) && sav.ChecksumsValid, "Dex flags persist");
     }
 
     private static void TestInventory(string input, byte[] original)

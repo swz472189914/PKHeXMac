@@ -292,6 +292,15 @@ final class PKHeXMacTests: XCTestCase {
         await complete(model, action: model.undo); XCTAssertFalse(model.hasUnsavedChanges)
     }
 
+    @MainActor
+    func testDexEditingAndUndo() async {
+        let model = AppModel(bridge: CoreBridge(executableURL: executable)); await complete(model, action: model.loadDemo)
+        await complete(model, action: model.openDex); XCTAssertTrue(model.dex?.canEdit == true)
+        await complete(model) { model.updateDex(species: 25, seen: true, caught: true) }
+        XCTAssertNil(model.error); XCTAssertTrue(model.dex?.entries.first(where: { $0.id == 25 })?.caught == true)
+        model.showingDex = false; await complete(model, action: model.undo); XCTAssertFalse(model.hasUnsavedChanges)
+    }
+
     func testMissingHelperReportsActionableError() async {
         let bridge = CoreBridge(executableURL: URL(fileURLWithPath: "/nonexistent/pkhex-helper"))
         do {

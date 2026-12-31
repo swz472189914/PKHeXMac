@@ -23,6 +23,8 @@ final class AppModel: ObservableObject {
     @Published var showingBoxNameEditor = false
     @Published var showingInventory = false
     @Published var inventory: InventoryOverview?
+    @Published var dex: DexOverview?
+    @Published var showingDex = false
     private let bridge: CoreBridge
     private let safety: SafetyConfiguration?
     private var checkedRecovery = false
@@ -38,8 +40,21 @@ final class AppModel: ObservableObject {
 
     var canUseSafety: Bool { safety != nil && !busy }
     var canEditTrainer: Bool { !busy && !hasDraftChanges && overview?.profile.canEdit == true }
-    var hasPresentedSheet: Bool { showingTrainerEditor || showingBoxNameEditor || showingBatchEditor || showingRearrange || showingRecovery || showingInventory }
+    var hasPresentedSheet: Bool { showingTrainerEditor || showingBoxNameEditor || showingBatchEditor || showingRearrange || showingRecovery || showingInventory || showingDex }
     var canOpenSaveEditor: Bool { overview != nil && !busy && !hasDraftChanges }
+
+    func openDex() {
+        guard canOpenSaveEditor else { return }
+        perform { self.dex = try await self.bridge.request(BridgeRequest(command: "dex"), as: DexOverview.self); self.showingDex = true }
+    }
+    func updateDex(species: Int, seen: Bool, caught: Bool) {
+        guard canOpenSaveEditor else { return }
+        perform {
+            let request = BridgeRequest(command: "updateDex", box: self.selectedBox, slot: self.selectedSlot, speciesId: species, seen: seen, caught: caught)
+            let result = try await self.bridge.request(request, as: DexResult.self)
+            self.installHistoryResult(result.state); self.dex = result.dex; self.status = "图鉴状态已应用到内存 · 可撤销，尚未保存"
+        }
+    }
 
     func openInventory() {
         guard canOpenSaveEditor else { return }

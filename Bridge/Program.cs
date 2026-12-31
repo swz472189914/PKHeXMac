@@ -74,6 +74,8 @@ internal sealed partial class SaveSession
             "updateTrainer" => UpdateTrainer(request),
             "inventory" => Inventory(),
             "updateInventory" => UpdateInventory(request),
+            "dex" => Dex(),
+            "updateDex" => UpdateDex(request),
             "undo" => ChangeHistory(true, request),
             "redo" => ChangeHistory(false, request),
             "importEntity" => ImportEntity(request),

@@ -26,6 +26,7 @@ struct PKHeXMacApp: App {
                 Button("打开演示", action: model.loadDemo).disabled(model.busy)
                 Button("训练家资料…") { model.showingTrainerEditor = true }.disabled(!model.canEditTrainer)
                 Button("背包…", action: model.openInventory).disabled(!model.canOpenSaveEditor)
+                Button("图鉴…", action: model.openDex).disabled(!model.canOpenSaveEditor)
                 Divider()
                 Button("恢复未保存的修改…", action: model.showRecoveryRecords).disabled(!model.canUseSafety)
                 Button("显示备份与恢复文件夹", action: model.showSafetyFolder).disabled(!model.canUseSafety)
@@ -52,7 +53,7 @@ struct PKHeXMacApp: App {
                 Button("关于 PKHeX for Mac") {
                     NSApp.orderFrontStandardAboutPanel(options: [
                         .applicationName: "PKHeX for Mac · Preview",
-                        .applicationVersion: "0.9.0",
+                        .applicationVersion: "0.10.0",
                         .credits: NSAttributedString(string: "非官方 SwiftUI 客户端\n基于 kwsch/PKHeX · GPL-3.0-or-later\n所有处理均在本机完成")
                     ])
                 }

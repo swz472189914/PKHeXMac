@@ -5,6 +5,31 @@ namespace PKHeXMac.Bridge;
 
 internal sealed partial class SaveSession
 {
+    internal DexOverview Dex() => Dex(RequireSave());
+    private DexOverview Dex(SaveFile sav) => new(sav is SAV3E or SAV6XY or SAV8BS,
+        Enumerable.Range(1, sav.HasPokeDex ? sav.MaxSpeciesID : 0).Where(id => sav.Personal.IsSpeciesInGame((ushort)id))
+            .Select(id => new DexEntry(id, Name(strings.specieslist, id), sav.GetSeen((ushort)id), sav.GetCaught((ushort)id))).ToArray());
+
+    internal DexResult UpdateDex(JsonElement request)
+    {
+        var sav = RequireSave(); var dex = Dex(sav);
+        int species = request.GetProperty("speciesId").GetInt32();
+        var entry = dex.Entries.FirstOrDefault(x => x.Id == species);
+        if (!dex.CanEdit || entry is null) throw new InvalidOperationException("当前格式或物种的图鉴暂为只读。");
+        bool seen = request.GetProperty("seen").GetBoolean(), caught = request.GetProperty("caught").GetBoolean();
+        if (caught && !seen) throw new InvalidOperationException("已捕获必须同时标记为已见。");
+        int box = request.GetProperty("box").GetInt32();
+        int? focus = request.TryGetProperty("slot", out var value) ? value.GetInt32() : null;
+        ValidateBox(sav, box); if (focus.HasValue) ValidateSlot(sav, box, focus.Value);
+        if (entry.Seen == seen && entry.Caught == caught) return new DexResult(Snapshot(sav, box, focus), dex);
+        var staged = sav.Clone();
+        staged.SetSeen((ushort)species, seen); staged.SetCaught((ushort)species, caught);
+        if (staged.GetSeen((ushort)species) != seen || staged.GetCaught((ushort)species) != caught)
+            throw new InvalidOperationException("该格式无法完整保存所选图鉴状态，修改未应用。");
+        var result = Snapshot(staged, box, focus); var updated = Dex(staged); CommitEdit(staged);
+        return new DexResult(result with { History = History, Detail = result.Detail is null ? null : result.Detail with { History = History } }, updated);
+    }
+
     internal InventoryOverview Inventory() => Inventory(RequireSave());
 
     private InventoryOverview Inventory(SaveFile sav)
@@ -69,3 +94,6 @@ internal record BagRow(int Slot, int ItemId, string Name, int Count);
 internal record BagPouch(int Id, string Name, bool CanEdit, BagRow[] Rows, BagOption[] Options);
 internal record InventoryOverview(BagPouch[] Pouches);
 internal record InventoryResult(HistoryResult State, InventoryOverview Inventory);
+internal record DexEntry(int Id, string Name, bool Seen, bool Caught);
+internal record DexOverview(bool CanEdit, DexEntry[] Entries);
+internal record DexResult(HistoryResult State, DexOverview Dex);

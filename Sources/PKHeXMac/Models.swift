@@ -248,6 +248,9 @@ struct BridgeRequest: Encodable, Sendable {
     var pouchId: Int? = nil
     var inventorySlot: Int? = nil
     var count: Int? = nil
+    var speciesId: Int? = nil
+    var seen: Bool? = nil
+    var caught: Bool? = nil
 }
 
 struct ExportResult: Decodable, Sendable {
@@ -267,6 +270,9 @@ struct BagRow: Decodable, Identifiable, Sendable { var id: Int { slot }; let slo
 struct BagPouch: Decodable, Identifiable, Sendable { let id: Int; let name: String; let canEdit: Bool; let rows: [BagRow]; let options: [BagOption] }
 struct InventoryOverview: Decodable, Sendable { let pouches: [BagPouch] }
 struct InventoryResult: Decodable, Sendable { let state: HistoryResult; let inventory: InventoryOverview }
+struct DexEntry: Decodable, Identifiable, Sendable { let id: Int; let name: String; let seen: Bool; let caught: Bool }
+struct DexOverview: Decodable, Sendable { let canEdit: Bool; let entries: [DexEntry] }
+struct DexResult: Decodable, Sendable { let state: HistoryResult; let dex: DexOverview }
 
 struct BatchDraft: Equatable {
     var editLevel = false
