@@ -47,7 +47,8 @@ struct ContentView: View {
         }
         .sheet(isPresented: $showingBoxNameEditor) { BoxNameEditor(model: model) }
         .sheet(isPresented: $model.showingRearrange) { BoxSlotEditor(model: model) }
-        .alert("操作未完成", isPresented: Binding(get: { model.error != nil && !showingBoxNameEditor && !model.showingRearrange }, set: { if !$0 { model.error = nil } })) {
+        .sheet(isPresented: $model.showingRecovery) { RecoveryEditor(model: model) }
+        .alert("操作未完成", isPresented: Binding(get: { model.error != nil && !showingBoxNameEditor && !model.showingRearrange && !model.showingRecovery }, set: { if !$0 { model.error = nil } })) {
             Button("好", role: .cancel) { model.error = nil }
         } message: { Text(model.error ?? "") }
     }
@@ -211,6 +212,9 @@ struct ContentView: View {
             Text(model.busy ? "正在处理…" : model.status).lineLimit(1)
             Spacer()
             if model.hasUnsavedChanges { Text("未保存修改").foregroundStyle(.orange) }
+            if let warning = model.history.safetyWarning {
+                Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange).help(warning)
+            }
             Text("SwiftUI + PKHeX.Core").foregroundStyle(.tertiary)
         }.font(.system(size: 10)).foregroundStyle(.secondary)
             .padding(.horizontal, 16).frame(height: 30).background(Theme.sidebar)

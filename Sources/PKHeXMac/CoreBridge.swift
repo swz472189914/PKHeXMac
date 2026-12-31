@@ -15,8 +15,12 @@ actor CoreBridge {
     private var output: FileHandle?
     private var buffer = Data()
     private let executableURL: URL?
+    private let safety: SafetyConfiguration?
 
-    init(executableURL: URL? = nil) { self.executableURL = executableURL }
+    init(executableURL: URL? = nil, safety: SafetyConfiguration? = nil) {
+        self.executableURL = executableURL
+        self.safety = safety
+    }
 
     func request<T: Decodable & Sendable>(_ request: BridgeRequest, as: T.Type) throws -> T {
         if process == nil { try launch() }
@@ -68,6 +72,7 @@ actor CoreBridge {
         let stdin = Pipe()
         let stdout = Pipe()
         child.executableURL = url
+        if let safety { child.arguments = ["--safety-directory", safety.directory.path, "--session-id", safety.sessionId] }
         child.standardInput = stdin
         child.standardOutput = stdout
         child.standardError = FileHandle.nullDevice

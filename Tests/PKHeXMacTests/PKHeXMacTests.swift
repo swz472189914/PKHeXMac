@@ -196,6 +196,29 @@ final class PKHeXMacTests: XCTestCase {
         withExtendedLifetime(subscription) {}
     }
 
+    func testSafetyStoreIsolatedBySession() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("pkhex-safety-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let first = SafetyConfiguration(directory: root)
+        let second = SafetyConfiguration(directory: root)
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("Recovery"), withIntermediateDirectories: true)
+        try Data("first".utf8).write(to: first.recoveryFile)
+        try Data("second".utf8).write(to: second.recoveryFile)
+        try first.discardOwnRecovery()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: first.recoveryFile.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: second.recoveryFile.path))
+        try second.discardOwnRecovery()
+        let bridge = CoreBridge(executableURL: executable, safety: first)
+        let records = try await bridge.request(BridgeRequest(command: "listRecovery"), as: [RecoveryInfo].self)
+        XCTAssertTrue(records.isEmpty)
+        _ = try await bridge.request(BridgeRequest(command: "demo"), as: SaveOverview.self)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: first.recoveryFile.path), "Demo never checkpoints")
+        do {
+            _ = try await bridge.request(BridgeRequest(command: "restoreRecovery", recoveryId: "../escape"), as: SaveOverview.self)
+            XCTFail("Invalid recovery ID must be rejected")
+        } catch { XCTAssertFalse(error.localizedDescription.isEmpty) }
+    }
+
     func testMissingHelperReportsActionableError() async {
         let bridge = CoreBridge(executableURL: URL(fileURLWithPath: "/nonexistent/pkhex-helper"))
         do {

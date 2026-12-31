@@ -13,6 +13,7 @@ struct PKHeXMacApp: App {
                 .onAppear {
                     delegate.model = model
                     NSApp.setActivationPolicy(.regular)
+                    model.checkRecoveryOnLaunch()
                 }
                 .onOpenURL { model.open($0) }
         }
@@ -23,6 +24,9 @@ struct PKHeXMacApp: App {
                 Button("打开存档…", action: model.openPanel)
                     .keyboardShortcut("o").disabled(model.busy)
                 Button("打开演示", action: model.loadDemo).disabled(model.busy)
+                Divider()
+                Button("恢复未保存的修改…", action: model.showRecoveryRecords).disabled(!model.canUseSafety)
+                Button("显示备份与恢复文件夹", action: model.showSafetyFolder).disabled(!model.canUseSafety)
             }
             CommandGroup(replacing: .saveItem) {
                 Button("另存为新存档…", action: model.exportPanel)
@@ -46,7 +50,7 @@ struct PKHeXMacApp: App {
                 Button("关于 PKHeX for Mac") {
                     NSApp.orderFrontStandardAboutPanel(options: [
                         .applicationName: "PKHeX for Mac · Preview",
-                        .applicationVersion: "0.5.0",
+                        .applicationVersion: "0.6.0",
                         .credits: NSAttributedString(string: "非官方 SwiftUI 客户端\n基于 kwsch/PKHeX · GPL-3.0-or-later\n所有处理均在本机完成")
                     ])
                 }
@@ -61,7 +65,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let model else { return .terminateNow }
-        return !model.busy && model.confirmDiscard(all: true) ? .terminateNow : .terminateCancel
+        guard !model.busy, model.confirmDiscard(all: true) else { return .terminateCancel }
+        return model.discardChangesForClose() ? .terminateNow : .terminateCancel
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
@@ -70,8 +75,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard let model else { return true }
         guard !model.busy, model.confirmDiscard(all: true) else { return false }
         // The quit callback need not ask twice after an approved window close.
-        model.discardChangesForClose()
-        return true
+        return model.discardChangesForClose()
     }
 }
 

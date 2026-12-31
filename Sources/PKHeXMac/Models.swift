@@ -106,7 +106,14 @@ struct HistoryState: Decodable, Sendable {
     let canUndo: Bool
     let canRedo: Bool
     let hasChanges: Bool
-    static let empty = HistoryState(canUndo: false, canRedo: false, hasChanges: false)
+    let safetyWarning: String?
+    static let empty = HistoryState(canUndo: false, canRedo: false, hasChanges: false, safetyWarning: nil)
+}
+
+struct RecoveryInfo: Decodable, Identifiable, Sendable {
+    let id: String
+    let fileName: String
+    let savedAt: String
 }
 
 struct HistoryResult: Decodable, Sendable {
@@ -208,6 +215,7 @@ struct BridgeRequest: Encodable, Sendable {
     var formId: Int? = nil
     var abilitySlot: Int? = nil
     var ballId: Int? = nil
+    var recoveryId: String? = nil
 }
 
 struct ExportResult: Decodable, Sendable {

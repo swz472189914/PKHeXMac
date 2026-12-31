@@ -115,7 +115,8 @@ internal static class SelfTest
             TestEntityFiles(directory, input, original);
             TestRearrange(input, original);
             TestAppearance(directory, input);
-            Console.WriteLine("PASS: parsing, advanced editing, validation, source protection, checksums, EXP/PP, party stats, history, format rules, entity import/export, box names.");
+            TestSafety(directory, input, original);
+            Console.WriteLine("PASS: parsing, editing, source protection, checksums, EXP/PP, party stats, history, format rules, entity files, box arrangement, private backups and recovery.");
             return 0;
         }
         catch (Exception ex)
@@ -311,6 +312,63 @@ internal static class SelfTest
         using var swap = JsonDocument.Parse("{\"command\":\"swapBoxSlots\",\"box\":0,\"slot\":0,\"targetBox\":0,\"targetSlot\":29}");
         Reject(() => session.Handle(swap.RootElement));
         Check(!session.History.HasChanges, "Locked swap leaves history unchanged");
+    }
+
+    private static void TestSafety(string directory, string input, byte[] original)
+    {
+        string root = Path.Combine(directory, "safety");
+        string id = Guid.NewGuid().ToString("N");
+        var store = new SafetyStore(root, id);
+        var session = new SaveSession(store);
+        session.Open(input);
+        string backup = Directory.GetFiles(Path.Combine(root, "Backups")).Single();
+        Check(File.ReadAllBytes(backup).SequenceEqual(original), "Automatic backup is byte-exact");
+        session.Open(input);
+        Check(Directory.GetFiles(Path.Combine(root, "Backups")).Length == 1, "Backups deduplicated by content");
+        Edit(session, session.Detail(0, 0), nickname: "Recovery");
+        string recordPath = Path.Combine(root, "Recovery", id + ".json");
+        Check(File.Exists(recordPath) && store.List().Length == 0, "Applied edits checkpointed; live sessions excluded");
+        Check(File.GetUnixFileMode(recordPath) == (UnixFileMode.UserRead | UnixFileMode.UserWrite), "Recovery files private");
+        byte[] before = File.ReadAllBytes(recordPath);
+        Reject(() => Edit(session, session.Detail(0, 0), level: 101));
+        Check(File.ReadAllBytes(recordPath).SequenceEqual(before), "Rejected edits preserve checkpoint");
+        string output = Path.Combine(directory, "safety-export.sav");
+        session.Export(output);
+        Check(!File.Exists(recordPath), "Save export clears own checkpoint");
+        ChangeHistory(session, true);
+        Check(File.Exists(recordPath), "Undo after save creates checkpoint");
+        ChangeHistory(session, false);
+        Check(!File.Exists(recordPath), "Redo to saved revision clears checkpoint");
+        Edit(session, session.Detail(0, 0), nickname: "RecoverMe");
+        var record = JsonSerializer.Deserialize<RecoveryRecord>(File.ReadAllBytes(recordPath), Program.Json)!;
+        File.WriteAllBytes(recordPath, JsonSerializer.SerializeToUtf8Bytes(record with { ProcessId = int.MaxValue }, Program.Json));
+        var secondStore = new SafetyStore(root, Guid.NewGuid().ToString("N"));
+        Check(secondStore.List().Length == 1, "Inactive recovery offered");
+        var restored = new SaveSession(secondStore);
+        var overview = restored.RestoreRecovery(id);
+        Check(overview.History.HasChanges && !overview.History.CanUndo && restored.Detail(0, 0).Pokemon.Nickname == "RecoverMe", "Recovery restores data but not old undo history");
+        restored.Export(Path.Combine(directory, "recovered.sav"));
+        Check(File.ReadAllBytes(input).SequenceEqual(original), "Recovery never overwrites source");
+        secondStore.Delete(id);
+        Check(secondStore.List().Length == 0, "Explicit recovery deletion");
+        Reject(() => restored.RestoreRecovery("../escape"));
+        record = record with { ProcessId = int.MaxValue, DataHash = "BAD" };
+        File.WriteAllBytes(recordPath, JsonSerializer.SerializeToUtf8Bytes(record, Program.Json));
+        Reject(() => restored.RestoreRecovery(id));
+        Check(File.Exists(recordPath) && !restored.History.HasChanges, "Damaged recovery preserved without replacing session");
+        string blocked = Path.Combine(directory, "blocked-safety");
+        File.WriteAllText(blocked, "not a directory");
+        var failing = new SaveSession(new SafetyStore(blocked, Guid.NewGuid().ToString("N")));
+        failing.Demo();
+        Reject(() => failing.Open(input));
+        Check(failing.Detail(0, 0).Pokemon.Species == 25 && !failing.History.HasChanges, "Backup failure preserves old session");
+        string failedRoot = Path.Combine(directory, "failed-checkpoint");
+        var failingEdit = new SaveSession(new SafetyStore(failedRoot, Guid.NewGuid().ToString("N")));
+        failingEdit.Open(input);
+        Directory.Delete(Path.Combine(failedRoot, "Recovery"));
+        File.WriteAllText(Path.Combine(failedRoot, "Recovery"), "blocked");
+        Reject(() => Edit(failingEdit, failingEdit.Detail(0, 0), nickname: "NotApplied"));
+        Check(!failingEdit.History.HasChanges && failingEdit.Detail(0, 0).Pokemon.Nickname != "NotApplied", "Checkpoint failure aborts edit atomically");
     }
 
     private static void TestAppearance(string directory, string input)

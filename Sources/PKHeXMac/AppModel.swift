@@ -15,9 +15,22 @@ final class AppModel: ObservableObject {
     @Published var status = "就绪 · 所有处理均在本机完成"
     @Published var error: String?
     @Published var showingRearrange = false
+    @Published var showingRecovery = false
+    @Published var recoveryRecords: [RecoveryInfo] = []
     private let bridge: CoreBridge
+    private let safety: SafetyConfiguration?
+    private var checkedRecovery = false
 
-    init(bridge: CoreBridge = CoreBridge()) { self.bridge = bridge }
+    init(bridge: CoreBridge? = nil, safety: SafetyConfiguration? = nil) {
+        if let bridge { self.bridge = bridge; self.safety = safety }
+        else {
+            let configuration = safety ?? SafetyConfiguration()
+            self.safety = configuration
+            self.bridge = CoreBridge(safety: configuration)
+        }
+    }
+
+    var canUseSafety: Bool { safety != nil && !busy }
 
     var hasDraftChanges: Bool {
         guard let detail, let draft else { return false }
@@ -256,9 +269,60 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func discardChangesForClose() {
+    func discardChangesForClose() -> Bool {
+        do { try safety?.discardOwnRecovery() }
+        catch {
+            let alert = NSAlert()
+            alert.messageText = "恢复文件未能清理，窗口未关闭"
+            alert.informativeText = error.localizedDescription
+            alert.runModal()
+            return false
+        }
         resetDraft()
         history = .empty
+        return true
+    }
+
+    func checkRecoveryOnLaunch() {
+        guard safety != nil, !checkedRecovery else { return }
+        checkedRecovery = true
+        Task {
+            do {
+                let records = try await bridge.request(BridgeRequest(command: "listRecovery"), as: [RecoveryInfo].self)
+                if overview == nil { recoveryRecords = records; showingRecovery = !records.isEmpty }
+            } catch { if overview == nil { self.error = error.localizedDescription } }
+        }
+    }
+
+    func showRecoveryRecords() {
+        guard canUseSafety else { return }
+        perform {
+            self.recoveryRecords = try await self.bridge.request(BridgeRequest(command: "listRecovery"), as: [RecoveryInfo].self)
+            self.showingRecovery = true
+        }
+    }
+
+    func restoreRecovery(_ id: String, onSuccess: @escaping () -> Void = {}) {
+        guard canUseSafety, confirmDiscard(all: true) else { return }
+        perform {
+            let value = try await self.bridge.request(BridgeRequest(command: "restoreRecovery", recoveryId: id), as: SaveOverview.self)
+            self.install(value)
+            try await self.fetchBox()
+            self.status = "已恢复已应用修改 · 请另存为新文件；旧撤销历史不恢复"
+            onSuccess()
+        }
+    }
+
+    func deleteRecovery(_ id: String) {
+        guard canUseSafety else { return }
+        perform {
+            self.recoveryRecords = try await self.bridge.request(BridgeRequest(command: "deleteRecovery", recoveryId: id), as: [RecoveryInfo].self)
+        }
+    }
+
+    func showSafetyFolder() {
+        guard let safety else { return }
+        NSWorkspace.shared.activateFileViewerSelecting([safety.directory])
     }
 
     func exportPanel() {

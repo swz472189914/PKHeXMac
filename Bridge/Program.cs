@@ -1,5 +1,8 @@
 using System.Text.Json;
+using System.Runtime.Versioning;
 using PKHeX.Core;
+
+[assembly: SupportedOSPlatform("macos")]
 
 namespace PKHeXMac.Bridge;
 
@@ -12,7 +15,9 @@ internal static class Program
         if (args.Contains("--self-test"))
             return SelfTest.Run();
 
-        var session = new SaveSession();
+        SafetyStore? safety = args.Length == 4 && args[0] == "--safety-directory" && args[2] == "--session-id"
+            ? new SafetyStore(args[1], args[3]) : null;
+        var session = new SaveSession(safety);
         string? line;
         while ((line = Console.ReadLine()) != null)
         {
@@ -45,9 +50,16 @@ internal sealed class SaveSession
     private int revision;
     private int nextRevision;
     private int exportedRevision;
-    internal HistoryState History => new(undo.Count > 0, redo.Count > 0, revision != exportedRevision);
+    private readonly SafetyStore? safety;
+    private string sourceHash = "";
+    private string? safetyWarning;
+    internal HistoryState History => new(undo.Count > 0, redo.Count > 0, revision != exportedRevision, safetyWarning);
 
-    internal SaveSession() => dataSource = new GameDataSource(strings);
+    internal SaveSession(SafetyStore? safety = null)
+    {
+        this.safety = safety;
+        dataSource = new GameDataSource(strings);
+    }
 
     internal object Handle(JsonElement request)
     {
@@ -64,6 +76,9 @@ internal sealed class SaveSession
             "exportEntity" => ExportEntity(request),
             "renameBox" => RenameBox(request),
             "swapBoxSlots" => SwapBoxSlots(request),
+            "listRecovery" => safety?.List() ?? [],
+            "restoreRecovery" => RestoreRecovery(request.GetProperty("recoveryId").GetString() ?? ""),
+            "deleteRecovery" => DeleteRecovery(request.GetProperty("recoveryId").GetString() ?? ""),
             "export" => Export(request.GetProperty("path").GetString() ?? ""),
             _ => throw new InvalidOperationException("未知命令。"),
         };
@@ -75,14 +90,18 @@ internal sealed class SaveSession
         var info = new FileInfo(fullPath);
         if (!info.Exists || info.Length == 0 || info.Length > 32 * 1024 * 1024)
             throw new InvalidOperationException("请选择有效的存档文件（最大 32 MB）。");
-        var candidate = SaveUtil.GetSaveFile(fullPath)
+        byte[] original = ReadBoundedFile(fullPath, 32 * 1024 * 1024);
+        var candidate = SaveUtil.GetSaveFile(original.ToArray(), fullPath)
             ?? throw new InvalidOperationException("无法识别存档。请使用从主机导出的、已解密的游戏存档，而不是 ROM 或压缩包。");
         if (candidate.HasParty && candidate.PartyCount is < 0 or > 6)
             throw new InvalidOperationException("存档中的队伍数量异常，请检查文件是否损坏。");
         // Commit only after parsing succeeds, so a failed open keeps the previous session.
         var overview = Overview(candidate, Path.GetFileName(fullPath), false);
+        string hash = safety?.BackupOriginal(original) ?? "";
+        safety?.Clear();
         save = candidate;
         source = fullPath;
+        sourceHash = hash;
         demo = false;
         ResetHistory();
         return overview;
@@ -92,6 +111,7 @@ internal sealed class SaveSession
     {
         var candidate = CreateDemo();
         var overview = Overview(candidate, "演示存档 · 不可导出", true);
+        safety?.Clear();
         save = candidate;
         source = null;
         demo = true;
@@ -353,6 +373,7 @@ internal sealed class SaveSession
 
     private void CommitEdit(SaveFile staged)
     {
+        Checkpoint(staged, true);
         undo.Add(new HistoryEntry(RequireSave(), revision));
         if (undo.Count > 20) undo.RemoveAt(0);
         redo.Clear();
@@ -368,6 +389,7 @@ internal sealed class SaveSession
         undo.Clear();
         redo.Clear();
         revision = nextRevision = exportedRevision = 0;
+        safetyWarning = null;
     }
 
     internal HistoryResult ChangeHistory(bool backwards, JsonElement request)
@@ -385,6 +407,7 @@ internal sealed class SaveSession
         var contents = Box(entry.Save, box);
         var detail = slot.HasValue ? Describe(entry.Save, GetEntity(entry.Save, box, slot.Value), box, slot.Value) : null;
         var boxes = BoxSummaries(entry.Save);
+        Checkpoint(entry.Save, entry.Revision != exportedRevision);
         to.Add(new HistoryEntry(sav, revision));
         from.RemoveAt(from.Count - 1);
         save = entry.Save;
@@ -412,7 +435,7 @@ internal sealed class SaveSession
         var info = new FileInfo(path);
         if (!info.Exists || info.Length == 0 || info.Length > 64 * 1024)
             throw new InvalidOperationException("请选择有效的单只宝可梦文件（最大 64 KB）。");
-        var pk = EntityFormat.GetFromBytes(File.ReadAllBytes(path), sav.Context)
+        var pk = EntityFormat.GetFromBytes(ReadBoundedFile(path, 64 * 1024), sav.Context)
             ?? throw new InvalidOperationException("无法识别宝可梦文件，请检查内容和扩展名。");
         if (pk.GetType() != sav.PKMType || !pk.Valid || pk.Species == 0)
             throw new InvalidOperationException("宝可梦格式不兼容、数据校验失败或文件为空。");
@@ -507,7 +530,43 @@ internal sealed class SaveSession
         byte[] bytes = sav.Clone().Write().ToArray();
         string output = WriteNewFile(path, bytes);
         exportedRevision = revision;
+        try { safety?.Clear(); safetyWarning = null; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { safetyWarning = "存档已导出，但旧恢复记录未清理：" + ex.Message; }
         return new ExportResult(output, bytes.Length, History);
+    }
+
+    private void Checkpoint(SaveFile sav, bool dirty)
+    {
+        if (safety is null || demo) return;
+        if (dirty) safety.Checkpoint(sav.Clone().Write().ToArray(), source!, sourceHash);
+        else safety.Clear();
+        safetyWarning = null;
+    }
+
+    internal SaveOverview RestoreRecovery(string id)
+    {
+        if (safety is null) throw new InvalidOperationException("当前会话没有启用恢复存储。");
+        var record = safety.Load(id);
+        var candidate = SaveUtil.GetSaveFile(record.Data.ToArray(), record.SourcePath)
+            ?? throw new InvalidOperationException("无法识别恢复记录中的存档；原记录未删除。");
+        if (candidate.HasParty && candidate.PartyCount is < 0 or > 6)
+            throw new InvalidOperationException("恢复记录中的队伍数量无效。");
+        var overview = Overview(candidate, Path.GetFileName(record.SourcePath), false);
+        safety.Checkpoint(candidate.Clone().Write().ToArray(), record.SourcePath, record.SourceHash);
+        save = candidate;
+        source = record.SourcePath;
+        sourceHash = record.SourceHash;
+        demo = false;
+        ResetHistory();
+        revision = nextRevision = 1;
+        return overview with { History = History };
+    }
+
+    private object DeleteRecovery(string id)
+    {
+        if (safety is null) throw new InvalidOperationException("当前会话没有启用恢复存储。");
+        safety.Delete(id);
+        return safety.List();
     }
 
     private string WriteNewFile(string path, byte[] bytes)
@@ -533,6 +592,15 @@ internal sealed class SaveSession
     }
 
     private SaveFile RequireSave() => save ?? throw new InvalidOperationException("请先打开存档。");
+    private static byte[] ReadBoundedFile(string path, int maximum)
+    {
+        using var stream = File.OpenRead(path);
+        if (stream.Length <= 0 || stream.Length > maximum) throw new IOException("文件大小无效。");
+        byte[] bytes = new byte[(int)stream.Length];
+        stream.ReadExactly(bytes);
+        if (stream.ReadByte() != -1) throw new IOException("读取时文件发生变化，请重新打开。");
+        return bytes;
+    }
     private static string Name(string[] list, int id) => id >= 0 && id < list.Length ? list[id] : $"#{id}";
     private static PKM GetEntity(SaveFile sav, int box, int slot) =>
         box == -1 ? sav.GetPartySlotAtIndex(slot) : sav.GetBoxSlotAtIndex(box, slot);
@@ -593,7 +661,7 @@ internal record PokemonDetail(int Box, PokemonSummary Pokemon, string Trainer, u
 internal record EditorOption(int Id, string Name);
 internal record FormOption(int Id, string Name, EditorOption[] Abilities);
 internal record EditorCatalog(EditorOption[] Items, EditorOption[] Moves, EditorOption[] Natures, EditorOption[] Balls);
-internal record HistoryState(bool CanUndo, bool CanRedo, bool HasChanges);
+internal record HistoryState(bool CanUndo, bool CanRedo, bool HasChanges, string? SafetyWarning = null);
 internal record HistoryEntry(SaveFile Save, int Revision);
 internal record HistoryResult(HistoryState History, BoxContents Contents, PokemonDetail? Detail, BoxSummary[] Boxes);
 internal record ExportResult(string Path, int Bytes, HistoryState History);
