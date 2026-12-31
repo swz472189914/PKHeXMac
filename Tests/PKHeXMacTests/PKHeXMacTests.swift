@@ -251,6 +251,34 @@ final class PKHeXMacTests: XCTestCase {
         XCTAssertNotNil(value.validationError(generation: 6))
     }
 
+    @MainActor
+    func testTrainerProfileAndModalProtection() async throws {
+        let model = AppModel(bridge: CoreBridge(executableURL: executable))
+        await complete(model, action: model.loadDemo)
+        let profile = try XCTUnwrap(model.overview?.profile)
+        XCTAssertTrue(model.canEditTrainer)
+        let value = TrainerDraft(name: "MacTrainer", money: 123456)
+        XCTAssertNil(value.validationError(for: profile))
+        await complete(model) { model.updateTrainer(value, confirmedName: true) }
+        XCTAssertEqual(model.overview?.trainer, "MacTrainer")
+        XCTAssertEqual(model.overview?.profile.money, 123456)
+        XCTAssertEqual(model.detail?.trainer, "Preview")
+        await complete(model, action: model.undo)
+        XCTAssertEqual(model.overview?.trainer, "Preview")
+        XCTAssertEqual(model.overview?.profile.money, 0)
+        XCTAssertFalse(model.hasUnsavedChanges)
+        XCTAssertNotNil(TrainerDraft(name: "", money: 0).validationError(for: profile))
+        XCTAssertNotNil(TrainerDraft(name: "Preview", money: profile.maxMoney + 1).validationError(for: profile))
+        let delegate = AppDelegate()
+        delegate.model = model
+        model.showingTrainerEditor = true
+        XCTAssertEqual(delegate.applicationShouldTerminate(NSApplication.shared), .terminateCancel)
+        model.showingTrainerEditor = false
+        model.showingBoxNameEditor = true
+        XCTAssertEqual(delegate.applicationShouldTerminate(NSApplication.shared), .terminateCancel)
+        model.showingBoxNameEditor = false
+    }
+
     func testMissingHelperReportsActionableError() async {
         let bridge = CoreBridge(executableURL: URL(fileURLWithPath: "/nonexistent/pkhex-helper"))
         do {

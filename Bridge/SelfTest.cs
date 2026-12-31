@@ -117,7 +117,8 @@ internal static class SelfTest
             TestAppearance(directory, input);
             TestSafety(directory, input, original);
             TestBatch(input, original);
-            Console.WriteLine("PASS: parsing, editing, source protection, checksums, EXP/PP, party stats, history, format rules, entity files, box arrangement, private backups and recovery.");
+            TestTrainer(input, original);
+            Console.WriteLine("PASS: parsing, editing, atomic batches, trainer profiles, source protection, checksums, EXP/PP, party stats, history, format rules, entity files, box arrangement, private backups and recovery.");
             return 0;
         }
         catch (Exception ex)
@@ -177,6 +178,8 @@ internal static class SelfTest
         for (int bank = 0; bank < 2; bank++)
             for (int sector = 0; sector < 14; sector++)
                 System.Buffers.Binary.BinaryPrimitives.WriteInt16LittleEndian(raw.AsSpan(bank * 0xE000 + sector * 0x1000 + 0xFF4), (short)sector);
+        // Gen3 distinguishes INT from JP by the final two bytes of the trainer-name buffer, not Language.
+        raw[6] = raw[7] = raw[0xE006] = raw[0xE007] = 0xFF;
         var emerald = new SAV3E(raw) { OT = "Preview", Language = 2 };
         emerald.SmallBlock.SecurityKey = 2;
         emerald.Small[0x890] = 1;
@@ -191,6 +194,18 @@ internal static class SelfTest
         Reject(() => Edit(session, detail, nature: (detail.NatureId + 1) % 25));
         Edit(session, detail, evs: new[] { 255, 255, 0, 0, 0, 0 });
         Check(session.Detail(0, 0).Evs.Sum() == 510, "Gen3 permits 255 per stat");
+        var trainer = Trainer(session, "Mac", 54321, true);
+        Check(trainer.Profile.Name == "Mac" && trainer.Profile.Money == 54321 && trainer.Profile.MaxMoney == 999999, "Gen3 trainer and money limits");
+        byte[] jpRaw = raw.ToArray();
+        jpRaw[6] = jpRaw[7] = jpRaw[0xE006] = jpRaw[0xE007] = 0;
+        var japanese = new SAV3E(jpRaw) { OT = "サトシ", Language = 1 };
+        string japanesePath = Path.Combine(directory, "japanese.sav");
+        File.WriteAllBytes(japanesePath, japanese.Write().ToArray());
+        var jpOverview = session.Open(japanesePath);
+        Check(jpOverview.Profile.MaxNameLength == 5, "Japanese Gen3 trainer limit is 5");
+        Reject(() => Trainer(session, "Mac", 0, true));
+        Check(!session.History.HasChanges, "Unsupported Japanese glyphs rejected atomically");
+        Check(Trainer(session, "マック", 12345, true).Profile.Name == "マック", "Japanese trainer glyphs round trip");
     }
 
     private static void TestEntityFiles(string directory, string input, byte[] original)
@@ -315,6 +330,39 @@ internal static class SelfTest
         Check(!session.History.HasChanges, "Locked swap leaves history unchanged");
     }
 
+    private static HistoryResult Trainer(SaveSession session, string name, long money, bool confirmName = false)
+    {
+        using var json = JsonDocument.Parse(JsonSerializer.Serialize(new { command = "updateTrainer", box = 0, slot = 0, name, money, confirmTrainerName = confirmName }));
+        return (HistoryResult)session.Handle(json.RootElement);
+    }
+
+    private static void TestTrainer(string input, byte[] original)
+    {
+        var session = new SaveSession();
+        var overview = session.Open(input);
+        var before = overview.Profile;
+        Reject(() => Trainer(session, "", 0, true));
+        Reject(() => Trainer(session, new string('x', before.MaxNameLength + 1), 0, true));
+        Reject(() => Trainer(session, before.Name, -1));
+        Reject(() => Trainer(session, before.Name, (long)before.MaxMoney + 1));
+        Reject(() => Trainer(session, "MacTrainer", 1000));
+        Check(!session.History.HasChanges, "Rejected trainer edits are atomic");
+        Check(!Trainer(session, before.Name, before.Money).History.HasChanges, "No-op trainer edit");
+        var updated = Trainer(session, "MacTrainer", 123456, true);
+        Check(updated.Profile.Name == "MacTrainer" && updated.Profile.Money == 123456 && updated.Profile.TrainerId == before.TrainerId, "Trainer profile updated without ID changes");
+        Check(updated.Detail!.Trainer == "Preview", "Pokemon original trainer not rewritten");
+        var undone = ChangeHistory(session, true);
+        Check(undone.Profile.Name == before.Name && undone.Profile.Money == before.Money && !undone.History.HasChanges, "Undo trainer edit updates profile");
+        ChangeHistory(session, false);
+        string output = Path.Combine(Path.GetDirectoryName(input)!, "trainer.sav");
+        session.Export(output);
+        var actual = SaveUtil.GetSaveFile(output)!;
+        var expected = SaveUtil.GetSaveFile(input)!;
+        Check(actual.OT == "MacTrainer" && actual.Money == 123456 && actual.ChecksumsValid, "Trainer values persist with valid checksums");
+        Check(actual.GetBoxSlotAtIndex(0, 0).Data.SequenceEqual(expected.GetBoxSlotAtIndex(0, 0).Data), "Trainer edits preserve Pokemon bytes");
+        Check(File.ReadAllBytes(input).SequenceEqual(original), "Trainer edits preserve source file");
+    }
+
     private static BatchResult Batch(SaveSession session, int[] slots, int? level = null, int[]? evs = null, bool confirmed = true)
     {
         var request = new Dictionary<string, object> { ["command"] = "batchUpdate", ["box"] = 0, ["slot"] = 0, ["slots"] = slots, ["confirmed"] = confirmed };
@@ -410,6 +458,8 @@ internal static class SelfTest
         Check(!failingEdit.History.HasChanges && failingEdit.Detail(0, 0).Pokemon.Nickname != "NotApplied", "Checkpoint failure aborts edit atomically");
         Reject(() => Batch(failingEdit, [0, 1], level: 50));
         Check(!failingEdit.History.HasChanges && failingEdit.Detail(0, 1).Pokemon.Level != 50, "Checkpoint failure aborts whole batch");
+        Reject(() => Trainer(failingEdit, "MacTrainer", 123, true));
+        Check(!failingEdit.History.HasChanges, "Checkpoint failure aborts trainer edit");
     }
 
     private static void TestAppearance(string directory, string input)

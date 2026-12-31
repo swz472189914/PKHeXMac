@@ -19,6 +19,8 @@ final class AppModel: ObservableObject {
     @Published var recoveryRecords: [RecoveryInfo] = []
     @Published var selectedBatchSlots: Set<Int> = []
     @Published var showingBatchEditor = false
+    @Published var showingTrainerEditor = false
+    @Published var showingBoxNameEditor = false
     private let bridge: CoreBridge
     private let safety: SafetyConfiguration?
     private var checkedRecovery = false
@@ -33,6 +35,20 @@ final class AppModel: ObservableObject {
     }
 
     var canUseSafety: Bool { safety != nil && !busy }
+    var canEditTrainer: Bool { !busy && !hasDraftChanges && overview?.profile.canEdit == true }
+    var hasPresentedSheet: Bool { showingTrainerEditor || showingBoxNameEditor || showingBatchEditor || showingRearrange || showingRecovery }
+
+    func updateTrainer(_ value: TrainerDraft, confirmedName: Bool, onSuccess: @escaping () -> Void = {}) {
+        guard canEditTrainer, let profile = overview?.profile, value.validationError(for: profile) == nil else { return }
+        perform {
+            let request = BridgeRequest(command: "updateTrainer", box: self.selectedBox, slot: self.selectedSlot,
+                name: value.name, money: value.money, confirmTrainerName: confirmedName)
+            let result = try await self.bridge.request(request, as: HistoryResult.self)
+            self.installHistoryResult(result)
+            self.status = "训练家资料已应用到内存 · 可撤销，尚未保存存档"
+            onSuccess()
+        }
+    }
     var canSelectBatch: Bool { !busy && !hasDraftChanges && selectedBox >= 0 }
     var canBatchEdit: Bool { canSelectBatch && !selectedBatchSlots.isEmpty }
 
@@ -223,6 +239,8 @@ final class AppModel: ObservableObject {
         draft = result.detail.map(EditDraft.init)
         history = result.history
         overview?.boxes = result.boxes
+        overview?.profile = result.profile
+        overview?.trainer = result.profile.name
     }
 
     func previewBox(_ box: Int) async throws -> BoxContents {

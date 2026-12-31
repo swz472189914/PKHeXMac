@@ -4,7 +4,7 @@ struct SaveOverview: Decodable, Sendable {
     let fileName: String
     let game: String
     let generation: Int
-    let trainer: String
+    var trainer: String
     let trainerId: UInt32
     let playTime: String
     let checksumsValid: Bool
@@ -18,6 +18,7 @@ struct SaveOverview: Decodable, Sendable {
     let canRenameBoxes: Bool
     let canUseEntityFiles: Bool
     let entityExtension: String
+    var profile: TrainerProfile
 }
 
 struct BoxSummary: Decodable, Identifiable, Sendable {
@@ -121,6 +122,30 @@ struct HistoryResult: Decodable, Sendable {
     let contents: BoxContents
     let detail: PokemonDetail?
     let boxes: [BoxSummary]
+    let profile: TrainerProfile
+}
+
+struct TrainerProfile: Decodable, Sendable {
+    let name: String
+    let trainerId: UInt32
+    let money: UInt32
+    let maxMoney: Int
+    let maxNameLength: Int
+    let canEdit: Bool
+}
+
+struct TrainerDraft: Equatable {
+    var name: String
+    var money: Int
+    func validationError(for profile: TrainerProfile) -> String? {
+        if !profile.canEdit { return "当前格式的训练家资料暂为只读。" }
+        if name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || name.utf16.count > profile.maxNameLength ||
+            name.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) {
+            return "名称不能为空，最多 \(profile.maxNameLength) 个 UTF-16 字符，不能含控制字符。"
+        }
+        if !(0...profile.maxMoney).contains(money) { return "金钱范围为 0–\(profile.maxMoney)。" }
+        return nil
+    }
 }
 
 struct EditDraft: Equatable {
@@ -218,6 +243,8 @@ struct BridgeRequest: Encodable, Sendable {
     var recoveryId: String? = nil
     var slots: [Int]? = nil
     var confirmed: Bool? = nil
+    var money: Int? = nil
+    var confirmTrainerName: Bool? = nil
 }
 
 struct ExportResult: Decodable, Sendable {

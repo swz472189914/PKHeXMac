@@ -71,6 +71,7 @@ internal sealed class SaveSession
             "detail" => Detail(request.GetProperty("box").GetInt32(), request.GetProperty("slot").GetInt32()),
             "update" => Update(request),
             "batchUpdate" => BatchUpdate(request),
+            "updateTrainer" => UpdateTrainer(request),
             "undo" => ChangeHistory(true, request),
             "redo" => ChangeHistory(false, request),
             "importEntity" => ImportEntity(request),
@@ -127,8 +128,12 @@ internal sealed class SaveSession
             sav.PlayTimeString, sav.ChecksumsValid, isDemo, boxes, sav.HasParty ? sav.PartyCount : 0,
             sav.BoxSlotCount, Math.Clamp(sav.CurrentBox, 0, Math.Max(0, boxes.Length - 1)),
             Catalog(sav), new HistoryState(false, false, false), sav is IBoxDetailName,
-            sav.Generation >= 3, sav.BlankPKM.Extension);
+            sav.Generation >= 3, sav.BlankPKM.Extension, Profile(sav));
     }
+
+    private static TrainerProfile Profile(SaveFile sav) => new(sav.OT, sav.DisplayTID, sav.Money, sav.MaxMoney,
+        sav is SAV3 { Japanese: true } ? 5 : sav.MaxStringLengthTrainer, (sav.HasBox || sav.HasParty) &&
+        sav is SAV1 or SAV2 or SAV3 or SAV4 or SAV5 or SAV6 or SAV7 or SAV7b or SAV8SWSH or SAV8BS or SAV8LA or SAV9SV or SAV9ZA);
 
     private static BoxSummary[] BoxSummaries(SaveFile sav) =>
         Enumerable.Range(0, sav.HasBox ? sav.BoxCount : 0).Select(i =>
@@ -455,7 +460,7 @@ internal sealed class SaveSession
         from.RemoveAt(from.Count - 1);
         save = entry.Save;
         revision = entry.Revision;
-        return new HistoryResult(History, contents, detail is null ? null : detail with { History = History }, boxes);
+        return new HistoryResult(History, contents, detail is null ? null : detail with { History = History }, boxes, Profile(entry.Save));
     }
 
     internal HistoryResult ImportEntity(JsonElement request)
@@ -519,7 +524,39 @@ internal sealed class SaveSession
     }
 
     private HistoryResult Snapshot(SaveFile sav, int box, int? slot) => new(History, Box(sav, box),
-        slot.HasValue ? Describe(sav, GetEntity(sav, box, slot.Value), box, slot.Value) : null, BoxSummaries(sav));
+        slot.HasValue ? Describe(sav, GetEntity(sav, box, slot.Value), box, slot.Value) : null, BoxSummaries(sav), Profile(sav));
+
+    internal HistoryResult UpdateTrainer(JsonElement request)
+    {
+        var sav = RequireSave();
+        var profile = Profile(sav);
+        if (!profile.CanEdit) throw new InvalidOperationException("当前存档格式的训练家资料暂为只读。");
+        string[] allowed = ["command", "box", "slot", "name", "money", "confirmTrainerName"];
+        if (request.EnumerateObject().Any(x => !allowed.Contains(x.Name)))
+            throw new InvalidOperationException("当前只支持训练家名称和金钱，不支持修改 ID 或其他资料。");
+        int box = request.GetProperty("box").GetInt32();
+        int? slot = request.TryGetProperty("slot", out var slotValue) ? slotValue.GetInt32() : null;
+        ValidateBox(sav, box);
+        if (slot.HasValue) ValidateSlot(sav, box, slot.Value);
+        string name = request.GetProperty("name").GetString() ?? "";
+        long money = request.GetProperty("money").GetInt64();
+        if (string.IsNullOrWhiteSpace(name) || name.Length > profile.MaxNameLength || name.Any(char.IsControl))
+            throw new InvalidOperationException($"训练家名称不能为空，最多 {profile.MaxNameLength} 个 UTF-16 字符，不能含控制字符。");
+        if (money < 0 || money > profile.MaxMoney)
+            throw new InvalidOperationException($"当前游戏金钱范围为 0–{profile.MaxMoney}。");
+        bool nameChanged = name != sav.OT;
+        if (nameChanged && !(request.TryGetProperty("confirmTrainerName", out var confirm) && confirm.GetBoolean()))
+            throw new InvalidOperationException("请确认改名不会同步宝可梦的原训练家信息，可能改变归属判断。");
+        if (!nameChanged && money == sav.Money) return Snapshot(sav, box, slot);
+        var staged = sav.Clone();
+        if (nameChanged) staged.OT = name;
+        if (money != sav.Money) staged.Money = (uint)money;
+        if (staged.OT != name || staged.Money != money)
+            throw new InvalidOperationException("该游戏无法完整保存所输入的名称或金钱，修改未应用。");
+        var result = Snapshot(staged, box, slot);
+        CommitEdit(staged);
+        return result with { History = History, Detail = result.Detail is null ? null : result.Detail with { History = History } };
+    }
 
     internal HistoryResult SwapBoxSlots(JsonElement request)
     {
@@ -692,7 +729,7 @@ internal sealed class SaveSession
 internal record BoxSummary(int Id, string Name, int Count);
 internal record SaveOverview(string FileName, string Game, int Generation, string Trainer, uint TrainerId,
     string PlayTime, bool ChecksumsValid, bool IsDemo, BoxSummary[] Boxes, int PartyCount, int BoxSlotCount, int CurrentBox,
-    EditorCatalog Catalog, HistoryState History, bool CanRenameBoxes, bool CanUseEntityFiles, string EntityExtension);
+    EditorCatalog Catalog, HistoryState History, bool CanRenameBoxes, bool CanUseEntityFiles, string EntityExtension, TrainerProfile Profile);
 internal record BoxContents(int Box, PokemonSummary[] Slots);
 internal record PokemonSummary(int Slot, int Species, int Form, string SpeciesName, string Nickname, int Level,
     bool IsShiny, bool IsEgg, bool DataValid, bool Locked, int Type1, int Type2, bool ImportProtected);
@@ -706,6 +743,7 @@ internal record FormOption(int Id, string Name, EditorOption[] Abilities);
 internal record EditorCatalog(EditorOption[] Items, EditorOption[] Moves, EditorOption[] Natures, EditorOption[] Balls);
 internal record HistoryState(bool CanUndo, bool CanRedo, bool HasChanges, string? SafetyWarning = null);
 internal record HistoryEntry(SaveFile Save, int Revision);
-internal record HistoryResult(HistoryState History, BoxContents Contents, PokemonDetail? Detail, BoxSummary[] Boxes);
+internal record TrainerProfile(string Name, uint TrainerId, uint Money, int MaxMoney, int MaxNameLength, bool CanEdit);
+internal record HistoryResult(HistoryState History, BoxContents Contents, PokemonDetail? Detail, BoxSummary[] Boxes, TrainerProfile Profile);
 internal record ExportResult(string Path, int Bytes, HistoryState History);
 internal record BatchResult(HistoryResult State, int Changed, int Issues);

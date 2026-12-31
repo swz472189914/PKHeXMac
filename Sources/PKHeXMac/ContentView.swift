@@ -3,7 +3,6 @@ import SwiftUI
 struct ContentView: View {
     @ObservedObject var model: AppModel
     let delegate: AppDelegate
-    @State private var showingBoxNameEditor = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -45,11 +44,12 @@ struct ContentView: View {
                     .disabled(!model.canExport)
             }
         }
-        .sheet(isPresented: $showingBoxNameEditor) { BoxNameEditor(model: model) }
+        .sheet(isPresented: $model.showingBoxNameEditor) { BoxNameEditor(model: model) }
         .sheet(isPresented: $model.showingRearrange) { BoxSlotEditor(model: model) }
         .sheet(isPresented: $model.showingRecovery) { RecoveryEditor(model: model) }
         .sheet(isPresented: $model.showingBatchEditor) { BatchEditor(model: model) }
-        .alert("操作未完成", isPresented: Binding(get: { model.error != nil && !showingBoxNameEditor && !model.showingRearrange && !model.showingRecovery && !model.showingBatchEditor }, set: { if !$0 { model.error = nil } })) {
+        .sheet(isPresented: $model.showingTrainerEditor) { TrainerEditor(model: model) }
+        .alert("操作未完成", isPresented: Binding(get: { model.error != nil && !model.hasPresentedSheet }, set: { if !$0 { model.error = nil } })) {
             Button("好", role: .cancel) { model.error = nil }
         } message: { Text(model.error ?? "") }
     }
@@ -96,6 +96,8 @@ struct ContentView: View {
                 }
                 Text("第 \(overview.generation) 世代  ·  \(overview.playTime)")
                     .font(.system(size: 10)).foregroundStyle(.secondary)
+                Text("金钱 \(overview.profile.money)").font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary)
+                Button("训练家资料…") { model.showingTrainerEditor = true }.font(.system(size: 11)).disabled(!model.canEditTrainer)
             }.padding(20)
             Divider().padding(.horizontal, 16)
             ScrollView {
@@ -152,7 +154,7 @@ struct ContentView: View {
                     Spacer()
                     if model.selectedBox >= 0 {
                         HStack(spacing: 2) {
-                            Button { showingBoxNameEditor = true } label: { Image(systemName: "pencil") }
+                            Button { model.showingBoxNameEditor = true } label: { Image(systemName: "pencil") }
                                 .help("重命名当前盒子").disabled(!model.canRenameBox)
                             Button { model.selectBox(model.selectedBox - 1) } label: { Image(systemName: "chevron.left") }
                                 .disabled(model.selectedBox == 0 || model.busy)

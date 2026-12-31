@@ -24,6 +24,7 @@ struct PKHeXMacApp: App {
                 Button("打开存档…", action: model.openPanel)
                     .keyboardShortcut("o").disabled(model.busy)
                 Button("打开演示", action: model.loadDemo).disabled(model.busy)
+                Button("训练家资料…") { model.showingTrainerEditor = true }.disabled(!model.canEditTrainer)
                 Divider()
                 Button("恢复未保存的修改…", action: model.showRecoveryRecords).disabled(!model.canUseSafety)
                 Button("显示备份与恢复文件夹", action: model.showSafetyFolder).disabled(!model.canUseSafety)
@@ -50,7 +51,7 @@ struct PKHeXMacApp: App {
                 Button("关于 PKHeX for Mac") {
                     NSApp.orderFrontStandardAboutPanel(options: [
                         .applicationName: "PKHeX for Mac · Preview",
-                        .applicationVersion: "0.7.0",
+                        .applicationVersion: "0.8.0",
                         .credits: NSAttributedString(string: "非官方 SwiftUI 客户端\n基于 kwsch/PKHeX · GPL-3.0-or-later\n所有处理均在本机完成")
                     ])
                 }
@@ -65,7 +66,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let model else { return .terminateNow }
-        guard !model.busy, model.confirmDiscard(all: true) else { return .terminateCancel }
+        guard !model.busy, !model.hasPresentedSheet, model.confirmDiscard(all: true) else { return .terminateCancel }
         return model.discardChangesForClose() ? .terminateNow : .terminateCancel
     }
 
@@ -73,7 +74,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         guard let model else { return true }
-        guard !model.busy, model.confirmDiscard(all: true) else { return false }
+        guard !model.busy, !model.hasPresentedSheet, model.confirmDiscard(all: true) else { return false }
         // The quit callback need not ask twice after an approved window close.
         return model.discardChangesForClose()
     }
